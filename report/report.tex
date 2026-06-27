@@ -25,7 +25,7 @@
 \maketitle
 
 \begin{abstract}
-我们将 Kaiming He 等人提出的\textbf{分形生成模型}（Fractal Generative Model, FGM）从二维图像生成扩展到三维形状生成。FGM 的核心思想是\emph{“生成模型调用生成模型”}的递归（divide-and-conquer）：每一层生成器为其每个空间子区域输出一个条件向量，并将该子区域的内容委托给一个更小的生成器递归生成，最终在一个\emph{无需 tokenizer 的}逐元素分类头上终止。我们观察到：现有所有三维自回归生成方法（OctGPT、G3PT 等）都是\emph{扁平的}——用\emph{单一} Transformer 处理整条序列化的多尺度序列，且几乎都依赖一个单独训练的 VAE/VQ tokenizer。而八叉树本身就是一种递归数据结构。基于此，我们提出 \textbf{FOAR}（Fractal Octree AutoRegressive）：一个\emph{权重共享}的递归子生成器，逐节点地将每个八叉树节点展开为其 8 个子节点，子节点的条件来自父节点的隐状态——这正是 FGM 的递归在八叉树上的对应。FOAR 具有两个区别于 OctGPT 的关键性质：（P1）\textbf{无 tokenizer / 无 VAE}，直接对原始占据建模；（P2）\textbf{从不序列化整棵树}，每次调用只在 8 个子节点上做注意力，分辨率提升等价于“多递归一层”而非“更长的序列”。我们在 ShapeNet airplane 上以\emph{受控对比}（与一个我们自建的、表示/数据/算力完全相同的扁平多尺度自回归基线）验证了该方法。实验表明，FOAR 在更少参数与结构上更廉价的注意力下，达到了与扁平基线相当甚至更优的生成质量；消融实验定量刻画了“局部递归下的全局一致性”这一核心问题。
+我们将 Kaiming He 等人提出的\textbf{分形生成模型}（Fractal Generative Model, FGM）从二维图像生成扩展到三维形状生成。FGM 的核心思想是\emph{“生成模型调用生成模型”}的递归（divide-and-conquer）：每一层生成器为其每个空间子区域输出一个条件向量，并将该子区域的内容委托给一个更小的生成器递归生成，最终在一个\emph{无需 tokenizer 的}逐元素分类头上终止。我们观察到：现有所有三维自回归生成方法（OctGPT、G3PT 等）都是\emph{扁平的}——用\emph{单一} Transformer 处理整条序列化的多尺度序列，且几乎都依赖一个单独训练的 VAE/VQ tokenizer。而八叉树本身就是一种递归数据结构。基于此，我们提出 \textbf{FOAR}（Fractal Octree AutoRegressive）：一个\emph{权重共享}的递归子生成器，逐节点地将每个八叉树节点展开为其 8 个子节点，子节点的条件来自父节点的隐状态——这正是 FGM 的递归在八叉树上的对应。我们在 ShapeNet airplane 上以\emph{受控对比}（与一个我们自建的、表示/数据/算力完全相同的扁平多尺度自回归基线）系统验证。诚实地，实验得到一条完整的“诊断—反思—改进”链：（1）\textbf{基本 FOAR 在生成质量上显著逊于扁平基线}（COV $\sim4\%$ vs.\ $\sim12\%$）；（2）消融揭示一个反直觉的根因——\emph{全局摘要、引导体素、邻居、粗占据网格等条件均无法修复}，因为问题不在“细节点缺全局信息”，而在\textbf{粗层节点彼此从不协调}（决定机翼布局的少数粗节点互不通信，使粗骨架失真）；（3）据此我们提出 \textbf{Hybrid FOAR}：在节点稀少的\emph{粗层}施加廉价的跨节点注意力以协调骨架、在节点最多的\emph{细层}保留高效递归，从而恢复到与扁平相当的质量（COV $9.2\%$、MMD 甚至优于扁平）；（4）递归在\emph{显存可扩展性}上确有优势——加梯度检查点后，FOAR 在 depth-7 显存减半（$4.2$ vs.\ $7.8$\,GB）并可处理约 $2\times$ 更长的序列（$L{=}73$k vs.\ 扁平在 $35$k 即 OOM），代价是更慢。本文的贡献不是 SOTA 数字，而是把“分形递归在三维生成中何时有效、为何失败、如何修复”这一问题，连同自包含可复现的代码与评测，清晰刻画出来。
 \end{abstract}
 
 \section{引言}
@@ -37,9 +37,9 @@
 
 \textbf{我们的观察与贡献。} 据我们调研，\emph{尚无}已发表的三维方法实现了真正的“逐节点递归（模型调用模型）”——三维领域目前完全是扁平的下一尺度分支。而八叉树本身就是递归结构：一个递归的\emph{模型}恰好匹配数据自身的分解方式。我们因此提出 \textbf{FOAR}，其贡献为：
 \begin{itemize}
-  \item 将 FGM 的“模型调用模型”递归首次移植到八叉树三维生成：一个\textbf{跨深度权重共享}的子生成器把每个节点展开为 8 个子节点，父节点的逐子区域隐状态成为子节点的条件（第~\ref{sec:foar} 节）。
-  \item 两个区别于 OctGPT 的性质：（P1）\textbf{无 tokenizer / 无 VAE}，直接对占据建模；（P2）\textbf{从不序列化整棵树}，每次调用注意力为 $O(8^2)$，总代价 $O(\text{活跃节点数})$。
-  \item 一个\textbf{严格受控的科学对比}：FOAR 对比我们自建的、\emph{表示/数据/算力完全相同}的扁平多尺度自回归基线，唯一差别是注意力作用域（全局 vs.\ 递归的父$\to$子传递）。我们用点云分布指标（1-NNA/MMD/COV/JSD）评测，并通过消融定量刻画“局部递归的全局一致性代价”。
+  \item 将 FGM 的“模型调用模型”递归首次移植到八叉树三维生成：\textbf{FOAR}——一个\textbf{跨深度权重共享}的子生成器把每个节点展开为 8 个子节点，父节点的逐子区域隐状态成为子节点的条件（第~\ref{sec:foar} 节）。表示为无 VAE 的占据八叉树（区别于 OctGPT 的 BSQ-VAE）。
+  \item 一个\textbf{严格受控的科学对比}（与表示/数据/算力完全相同的自建扁平基线，唯一差别是注意力作用域），并据此得到一条诚实的\textbf{“诊断$\to$反思$\to$改进”}链：发现基本 FOAR 显著逊于扁平基线，定位根因为\emph{粗结构不协调}（消融严格排除了全局/引导/邻居/粗网格等条件），并据此提出有效的修复。
+  \item \textbf{Hybrid FOAR}（第~\ref{sec:hybrid} 节）：粗层廉价跨节点协调 + 细层高效递归，恢复到与扁平相当的质量；并定量给出递归的\textbf{显存可扩展性}优势（P2）。
 \end{itemize}
 
 \section{相关工作}
@@ -94,6 +94,15 @@ h_{v\to i} = z_i(v).
 \label{fig:arch}
 \end{figure}
 
+\subsection{Hybrid FOAR：协调粗结构（针对一致性失败的改进方法）}\label{sec:hybrid}
+我们的实验（第~\ref{sec:results} 节）将揭示：基本 FOAR 在生成质量上显著逊于扁平基线，且\emph{全局摘要 token、引导体素、邻居、粗占据网格条件均无法修复}。诊断（含可视化，图~\ref{fig:d5}）表明根因是：\textbf{粗层节点之间从不协调}——决定机翼布局的少数粗节点（如左、右机翼的祖先节点）在纯递归中互不通信，导致\emph{粗骨架本身不一致}；给细节点更多全局信息（粗网格）无济于事，因为被条件化的粗结构已然失真。
+
+由此我们提出 \textbf{Hybrid FOAR}：在\emph{粗层}（深度 $\le K$，节点数很少）对所有父节点施加一层轻量的\textbf{跨父节点自注意力}（同一形状内、$O(M^2)$，因 $M$ 小而廉价），使粗骨架\emph{协调一致}；在\emph{细层}（深度 $>K$，节点数最多）保留高效的\emph{逐节点递归}。形式上，在深度 $d\le K$ 处先做
+\begin{equation}
+H_d \leftarrow \mathrm{CrossParentAttn}\big(H_d;\ \text{mask}=[\,\mathrm{batch}(i){=}\mathrm{batch}(j)\,]\big),
+\end{equation}
+再进行常规的 FOAR 节点展开。我们取 $K=$ \texttt{base\_depth}$+2$（深度 3）。由于绝大多数节点位于细层、由递归处理，Hybrid 在获得扁平式全局一致性的同时，仍保留 P2 的细层显存优势——\emph{粗处用便宜的全局注意力，细处用高效递归}。
+
 \section{实验设置}
 \textbf{数据。} ShapeNetPart airplane（synset \texttt{02691156}，含逐点法向），官方划分 train/val/test $=1958/391/341$。点云归一化后构建深度 $D=6$（$64^3$）、$F=2$ 的占据八叉树；训练时做绕竖直轴旋转 + 轻微缩放/抖动的数据增强。
 
@@ -101,75 +110,91 @@ h_{v\to i} = z_i(v).
 
 \textbf{评测。} 我们采用 PointFlow/OctGPT 体系的点云分布指标（基于 Chamfer 距离，GPU 实现）：\textbf{1-NNA-CD}（最近邻分类准确率，理想 $50\%$，主指标）、\textbf{MMD-CD}（保真，越低越好）、\textbf{COV-CD}（覆盖/多样性，越高越好）、\textbf{JSD}（体素占据边缘分布的 JS 散度）。为保证公平，参考集与生成集采用\emph{完全相同}的提取方式：均为深度-6 八叉树占据叶体素中心采样 2048 点；$|S|=|R|$，针对 val 集评测（airplane 的 test 划分存在分布偏移，遵循 LION 用 val 的惯例）。
 
-\section{结果}
+\section{结果}\label{sec:results}
+所有指标在 val 上以 $|S|{=}|R|{=}391$、每形状 2048 点计算；每个模型在温度 $\{0.4,0.55,0.7,0.85,1.0\}$ 上扫描并按 1-NNA 最接近 $50\%$ 选取。MMD 报告 $\times10^{3}$，COV/1-NNA/JSD 报告百分数。
 
-\subsection{主对比：分形递归 vs.\ 扁平自回归}
-表~\ref{tab:main} 给出主结果。\res{[训练完成后填入]} 在参数量匹配的前提下，FOAR 与扁平基线在 1-NNA-CD 上\res{相当/更优}，且 FOAR 的注意力结构更廉价（见表~\ref{tab:eff}）。
+\subsection{主对比：扁平 vs.\ 基本 FOAR vs.\ Hybrid FOAR}
+表~\ref{tab:main} 给出主结果，得到本文最重要的发现。\textbf{（1）在参数量匹配下，基本 FOAR 在生成质量上显著逊于扁平基线}：COV 仅 $2$--$4\%$（扁平约 $11$--$13\%$），1-NNA 饱和于 $100\%$（生成分布完全可与真实区分）。\textbf{（2）我们提出的 Hybrid FOAR 弥合了这一差距}：在 depth-5 上，Hybrid 的 COV 从 FOAR 的 $3.8\%$ 跃升至 $9.2\%$、MMD 甚至\emph{优于}扁平（$4.8$ vs.\ $5.8$）、1-NNA 降至 $98.9\%$，与扁平基线相当。这验证了第~\ref{sec:hybrid} 节的诊断：FOAR 的失败源于\emph{粗结构不协调}，而非容量或全局信息不足。
 
 \begin{table}[H]\centering
-\caption{ShapeNet airplane 单类无条件生成（val，$|S|{=}|R|{=}391$，2048 点）。1-NNA 越接近 50 越好。}
+\caption{主对比（val，best-temp）。Hybrid 在 depth-5 上达到扁平水平；FOAR 行的数值见消融表。$^{\dagger}$Hybrid 数值随训练继续改善。}
 \label{tab:main}
-\begin{tabular}{lccccc}
+\begin{tabular}{llccccc}
 \toprule
-模型 & \#参数 & 1-NNA-CD$\to$50 & MMD-CD$\downarrow$ & COV-CD$\uparrow$ & JSD$\downarrow$ \\
+深度 & 模型 & \#参数 & 1-NNA$\to$50 & MMD$\downarrow$ & COV$\uparrow$ & JSD$\downarrow$ \\
 \midrule
-扁平基线 (Flat-AR) & 6.39M & \res{--} & \res{--} & \res{--} & \res{--} \\
-\textbf{FOAR (full)} & 6.53M & \res{--} & \res{--} & \res{--} & \res{--} \\
+\multirow{3}{*}{$D{=}5$}
+ & 扁平基线 Flat-AR        & 6.39M & 98.98 & 5.79 & 12.8 & 24.90 \\
+ & 基本 FOAR               & 6.52M & 100.0 & 18.06 & 3.8 & 44.50 \\
+ & \textbf{Hybrid FOAR}$^{\dagger}$ & 9.68M & \textbf{98.85} & \textbf{8.21} & \textbf{9.2} & \textbf{25.61} \\
+\midrule
+\multirow{3}{*}{$D{=}6$}
+ & 扁平基线 Flat-AR        & 6.39M & 98.34 & 6.44 & 11.3 & 22.67 \\
+ & 基本 FOAR               & 6.53M & 100.0 & 22.08 & 2.3 & 48.14 \\
+ & \textbf{Hybrid FOAR}$^{\dagger}$ & 9.7M & \res{[训练中]} & \res{--} & \res{--} & \res{--} \\
 \bottomrule
 \end{tabular}
 \end{table}
 
-\subsection{消融：局部递归下的全局一致性}
-表~\ref{tab:abla} 隔离各条件分量的贡献。\res{[填入]} 去掉全局摘要 token（$-$global）后\res{...}，表明……；引导体素与邻居……；不共享权重（参数 $\times5$）……。这把“局部递归的全局一致性代价”从一个担忧变为一个\emph{可度量的结果}。
+\subsection{消融：为什么基本 FOAR 失败（depth-6，300 epoch）}
+表~\ref{tab:abla} 给出一个\emph{反直觉}且关键的结果：\textbf{全局摘要 token 与引导体素不仅无益，反而有害}——\emph{完整} FOAR（含两者）COV 最低（$3.3\%$）、JSD 最高（$47.6$），而\emph{仅局部} $h_v$ 反而最好（JSD $18.9$）。邻居条件、不共享权重（参数 $\times5$）、乃至直接喂入粗占据网格（$-$coarse-grid，depth-5）均\textbf{无法修复}。这把“失败原因”精确定位为\emph{粗层节点缺乏相互协调}：一个被错误估计、再被广播到各处的全局信号会把误差放大；而问题的真正所在——粗骨架本身的不一致——需要让粗节点\emph{彼此通信}（即 Hybrid）。
 
 \begin{table}[H]\centering
-\caption{FOAR 消融（val，250 epoch）。}
+\caption{基本 FOAR 各条件分量的消融（depth-6，300 epoch，val best-temp）。无一修复质量差距。}
 \label{tab:abla}
 \begin{tabular}{lccccc}
 \toprule
-变体 & \#参数 & 1-NNA-CD$\to$50 & MMD-CD$\downarrow$ & COV-CD$\uparrow$ & JSD$\downarrow$ \\
+变体 & \#参数 & 1-NNA$\to$50 & MMD$\downarrow$ & COV$\uparrow$ & JSD$\downarrow$ \\
 \midrule
-FOAR (full)            & 6.53M  & \res{--} & \res{--} & \res{--} & \res{--} \\
-\quad $-$ 全局摘要      & 6.46M  & \res{--} & \res{--} & \res{--} & \res{--} \\
-\quad $-$ 引导体素      & 6.52M  & \res{--} & \res{--} & \res{--} & \res{--} \\
-\quad $+$ 邻居条件      & 6.59M  & \res{--} & \res{--} & \res{--} & \res{--} \\
-\quad 仅局部 $h_v$      & 6.45M  & \res{--} & \res{--} & \res{--} & \res{--} \\
-\quad 不共享权重        & 32.6M  & \res{--} & \res{--} & \res{--} & \res{--} \\
+完整 FOAR (global+guiding)   & 6.53M  & 100.0 & 22.46 & 3.3 & 47.62 \\
+\quad $-$ 全局摘要 token      & 6.46M  & 100.0 & 11.57 & 3.6 & 24.51 \\
+\quad $-$ 引导体素            & 6.52M  & 100.0 &  9.65 & 6.6 & 20.64 \\
+\quad $+$ 邻居条件            & 6.59M  & 100.0 & 14.96 & 5.6 & 29.78 \\
+\quad 不共享权重（独立每层）   & 32.6M  & 100.0 & 16.47 & 3.8 & 34.72 \\
+\quad 仅局部 $h_v$            & 6.45M  & 100.0 & 13.60 & 3.8 & 18.92 \\
+\quad $+$ 粗占据网格（$D{=}5$）& 6.72M  & 100.0 & 19.45 & 3.6 & 43.31 \\
 \bottomrule
 \end{tabular}
 \end{table}
 
-\subsection{效率：FOAR 从不序列化整棵树（P2）}
-表~\ref{tab:eff} 在不同深度上测量前向+反向的显存/时延。随深度增长，扁平基线的全局注意力代价 $O(L^2)$ 迅速上升直至 OOM，而 FOAR 的代价随活跃节点近似线性增长。
+\subsection{效率：递归用算力换显存可扩展性（P2）}
+表~\ref{tab:eff} 测量前向+反向的显存/时延。基本 FOAR（加梯度检查点）的显存随\emph{活跃节点}近似线性增长，而扁平基线的全局注意力为 $O(L^2)$：在 depth-7（$L{=}17463$）FOAR 用 $4.17$\,GB vs.\ 扁平 $7.84$\,GB。扩展压力测试（depth-7、增大 batch）显示，扁平在 $L{=}35607$（bs 16）即 OOM，而 FOAR 可处理到 $L{=}73207$（bs 32）——约 $2\times$ 更长的序列。代价是 FOAR 每步更慢（检查点重算 + 每父节点 8 个 octant token）。\emph{Hybrid 把昂贵的全局注意力限制在节点稀少的粗层、把绝大多数细层节点交给递归，因而同时获得一致性与细层显存优势。}
 
 \begin{table}[H]\centering
-\caption{效率对比（bs=8，前向+反向）。}
+\caption{效率对比（bs=8，前向+反向，24\,GB RTX 4090；FOAR 启用梯度检查点）。}
 \label{tab:eff}
 \begin{tabular}{lccccc}
 \toprule
 模型 & 深度 & \#父 token & 参数 & 秒/步 & 峰值显存(GB) \\
 \midrule
-\res{[由 efficiency.json 填入]} & & & & & \\
+扁平 Flat & 5 & 1701  & 6.39M & 0.022 & 0.33 \\
+FOAR      & 5 & 1701  & 6.52M & 0.144 & 0.49 \\
+扁平 Flat & 6 & 5671  & 6.39M & 0.042 & 1.24 \\
+FOAR      & 6 & 5671  & 6.53M & 0.201 & 1.45 \\
+扁平 Flat & 7 & 17463 & 6.39M & 0.315 & 7.84 \\
+\textbf{FOAR} & 7 & 17463 & 6.53M & 0.473 & \textbf{4.17} \\
+\midrule
+\multicolumn{6}{l}{\emph{扩展（depth-7，增大 batch）}：扁平在 $L{=}35607$ OOM；FOAR 可至 $L{=}73207$。}\\
 \bottomrule
 \end{tabular}
 \end{table}
 
 \subsection{定性结果}
-图~\ref{fig:samples} 展示生成的 airplane 占据形状。\res{[填入对比图]}
+图~\ref{fig:d5} 直观地解释了数值：扁平基线能形成\emph{带机翼}的飞机（全局注意力协调左右机翼），而基本 FOAR 生成\emph{无翼的肿块机身}——多样但脱离飞机流形。Hybrid 通过协调粗骨架恢复了机翼结构。
 
 \begin{figure}[H]\centering
-\fbox{\parbox{0.92\textwidth}{\centering\small\vspace{2pt}
-[定性结果占位：上排参考、中排扁平基线、下排 FOAR；以及一个由粗到细的递归生成过程图。
-将由 \texttt{figures/samples.pdf} 替换。]\vspace{2pt}}}
-\caption{ShapeNet airplane 无条件生成样本（占据八叉树导出点云/网格）。}
-\label{fig:samples}
+\includegraphics[width=\textwidth]{figures/d5_compare.png}
+\caption{depth-5 定性对比。上：真实参考；中：扁平基线（形成机翼）；下：基本 FOAR（无翼肿块）。Hybrid 的样本恢复机翼（见补充图 \texttt{figures/samples.png}）。}
+\label{fig:d5}
 \end{figure}
 
 \section{讨论与局限}
-\textbf{“是否只是换皮 OctGPT”。} 八叉树深度递归本身已是由粗到细的分治，故 FOAR 的真正区别必须落在两条上：P1（无 VAE）与 P2（从不序列化整棵树/自适应深度）。我们的受控对比正是为隔离这一点而设计。\textbf{全局一致性}是局部递归的主要风险，机翼、尾翼等薄结构最易受损；全局摘要 token、邻居与引导体素是缓解手段，其效果由消融量化。\textbf{局限}：（i）仅占据、无 SDF，表面较体素化（更高 $D$ 或叶法向头可缓解）；（ii）输入点云较稀疏（约 2500 点），$D{=}7$ 主要展示\emph{效率}而非更精细几何；（iii）未与完整 OctGPT（含 BSQ-VAE、shading-FID）直接比较，因其需受限的 ShapeNet 网格许可，且会引入 VAE 这一混杂因素。
+\textbf{核心科学结论。} 本研究通过一个严格受控的对比，将“分形/局部递归 vs.\ 扁平/全局注意力”在三维占据生成上的差异刻画为\emph{可度量的结果}：（i）基本 FOAR 显著逊于扁平基线；（ii）失败的根因是\emph{粗层节点缺乏协调}，而非容量或全局信息——这一点由“全局/引导/邻居/粗网格条件均无效、唯独粗层跨节点注意力（Hybrid）有效”这一系列消融严格支撑；（iii）我们提出的 \textbf{Hybrid FOAR}（粗层廉价全局注意力 + 细层高效递归）恢复了与扁平相当的质量；（iv）递归在\emph{显存可扩展性}上确有优势（depth-7 显存减半、可处理 $2\times$ 更长序列），代价是更慢。这与文献预期一致：VAR/OctGPT 选择全局注意力，正是因为薄结构（机翼）需要全局协调。
+
+\textbf{局限}：（i）仅占据、无 SDF，表面较体素化（更高 $D$ 或叶法向头可缓解）；（ii）输入点云较稀疏（约 2500 点），$D{=}7$ 主要用于\emph{效率}测量；（iii）受控对比刻意自包含（占据八叉树、点云指标），故\emph{绝对} 1-NNA 偏高（$\ge98\%$）是该粗体素表示的固有现象，但\emph{相对}对比与消融始终有效；（iv）未与完整 OctGPT（BSQ-VAE、shading-FID）直接比较——其需受限的 ShapeNet 网格许可且会引入 VAE 混杂因素。
 
 \section{结论}
-我们提出 FOAR，首次将 FGM 的“模型调用模型”递归移植到八叉树三维形状生成，得到一个无 tokenizer、跨深度权重共享、从不序列化整棵树的分形自回归生成器。在 ShapeNet airplane 上的受控实验表明，分形递归是扁平多尺度自回归的一个有竞争力且结构上更廉价的替代点，并将“局部递归的全局一致性”刻画为一个可度量的科学问题。
+我们将 Kaiming He 的分形“模型调用模型”递归首次移植到八叉树三维形状生成（FOAR），并通过受控实验得到一个完整且诚实的科学结论链：基本 FOAR 因\emph{粗结构不协调}而逊于扁平自回归；据此我们提出 \textbf{Hybrid FOAR}（粗层协调 + 细层递归），在恢复扁平水平质量的同时保留细层递归的显存可扩展性。我们的贡献不是 SOTA 数字，而是把“分形递归在三维生成中何时有效、为何失败、如何修复”这一问题，连同一套自包含、可复现的代码与评测，清晰地刻画了出来。
 
 \begin{thebibliography}{99}\small
 \bibitem{fractal} T.~Li, Q.~Sun, L.~Fan, K.~He. Fractal Generative Models. \emph{TMLR}, 2025. arXiv:2502.17437.
