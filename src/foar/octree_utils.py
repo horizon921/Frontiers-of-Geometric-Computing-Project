@@ -123,41 +123,47 @@ def scatter_child_contexts(Z: torch.Tensor, octree: Octree, d: int) -> torch.Ten
 # --------------------------------------------------------------------------- #
 # Export: octree -> points / voxels / mesh
 # --------------------------------------------------------------------------- #
-def octree_to_points(octree: Octree, depth: int, n: int = 2048,
+def octree_to_points(octree: Octree, depth: int, n: int = 2048, batch_idx: int = 0,
                      jitter: float = 0.0, seed: int | None = None) -> np.ndarray:
-    """Sample n points from occupied leaf voxel centers at `depth`, in [-1, 1]^3."""
+    """Sample n points from occupied leaf voxel centers at `depth` for one batch
+    element, in [-1, 1]^3."""
     x, y, z, b = octree.xyzb(depth, nempty=True)
     xyz = torch.stack([x, y, z], dim=1).float()
     scale = 2 ** depth
     xyz = (xyz + 0.5) / scale * 2.0 - 1.0  # voxel center -> [-1,1]
     xyz = xyz.cpu().numpy()
-    # keep only the first batch element if batched
     bnp = b.cpu().numpy()
-    xyz = xyz[bnp == bnp.min()]
+    xyz = xyz[bnp == batch_idx]
+    rng = np.random.default_rng(seed)
     if len(xyz) == 0:
         return np.zeros((n, 3), np.float32)
-    rng = np.random.default_rng(seed)
     if jitter > 0:
         xyz = xyz + rng.normal(0, jitter / scale, xyz.shape).astype(np.float32)
-    if len(xyz) >= n:
-        idx = rng.choice(len(xyz), n, replace=False)
-    else:
-        idx = rng.choice(len(xyz), n, replace=True)
+    idx = rng.choice(len(xyz), n, replace=len(xyz) < n)
     return xyz[idx].astype(np.float32)
 
 
-def octree_to_voxel_grid(octree: Octree, depth: int) -> np.ndarray:
-    """Dense occupancy grid (R,R,R) at `depth` for the first batch element."""
+def octree_points_all(octree: Octree, depth: int, n: int = 2048,
+                      seed: int | None = None) -> np.ndarray:
+    """(B, n, 3) point clouds, one per batch element of a batched octree."""
+    B = octree.batch_size
+    return np.stack([octree_to_points(octree, depth, n, batch_idx=i,
+                                      seed=(None if seed is None else seed + i))
+                     for i in range(B)])
+
+
+def octree_to_voxel_grid(octree: Octree, depth: int, batch_idx: int = 0) -> np.ndarray:
+    """Dense occupancy grid (R,R,R) at `depth` for one batch element."""
     occ = (octree.children[depth] >= 0).float().unsqueeze(1)  # (nnum,1)
     vox = ocnn.nn.octree2voxel(occ, octree, depth, nempty=False)  # (B,R,R,R,1)
-    return vox[0, ..., 0].cpu().numpy()
+    return vox[batch_idx, ..., 0].cpu().numpy()
 
 
-def octree_to_mesh(octree: Octree, depth: int):
+def octree_to_mesh(octree: Octree, depth: int, batch_idx: int = 0):
     """Marching-cubes mesh (verts, faces) from the occupancy grid; verts in [-1,1]."""
     from skimage import measure
 
-    grid = octree_to_voxel_grid(octree, depth)
+    grid = octree_to_voxel_grid(octree, depth, batch_idx)
     if grid.max() < 0.5:
         return np.zeros((0, 3)), np.zeros((0, 3), int)
     # pad to close boundary surfaces
