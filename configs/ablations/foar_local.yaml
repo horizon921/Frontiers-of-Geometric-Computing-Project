@@ -1,0 +1,16 @@
+name: foar_local
+model: foar
+depth: 6
+full_depth: 2
+dim: 256
+layers: 8
+heads: 8
+share_weights: true
+use_global: false
+use_guiding: false
+use_neighbors: false
+flip_prob: 0.05
+lr: 3.0e-4
+epochs: 250
+batch_size: 16
+augment: true

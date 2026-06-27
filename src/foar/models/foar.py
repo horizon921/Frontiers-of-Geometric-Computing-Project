@@ -35,14 +35,17 @@ class FOARNode(nn.Module):
     """Shared per-node sub-generator: (M parents) -> 8-octant occupancy + contexts."""
 
     def __init__(self, dim, layers, heads, mlp_ratio=4.0, dropout=0.0,
-                 use_global=True, use_guiding=True):
+                 use_global=True, use_guiding=True, use_neighbors=False):
         super().__init__()
         self.dim = dim
         self.use_global = use_global
         self.use_guiding = use_guiding
+        self.use_neighbors = use_neighbors
         self.h_proj = nn.Linear(dim, dim)        # parent context -> cond token
         if use_global:
             self.g_proj = nn.Linear(dim, dim)
+        if use_neighbors:
+            self.n_proj = nn.Linear(dim, dim)    # pooled neighbor context -> cond token
         if use_guiding:
             self.guide_head = nn.Linear(dim, 9)  # predict #occupied children (0..8)
             self.guide_emb = nn.Embedding(9, dim)
@@ -52,15 +55,18 @@ class FOARNode(nn.Module):
         self.occ_head = nn.Linear(dim, 2)
         self.ctx_proj = nn.Linear(dim, dim)
 
-    def forward(self, tok, h_v, g=None, guide_count=None):
+    def forward(self, tok, h_v, g=None, guide_count=None, neigh=None):
         """tok: (M,8,dim) octant tokens. h_v: (M,dim). g: (M,dim) or None.
         guide_count: (M,) GT #occupied for teacher-forcing the guiding token, or None.
+        neigh: (M,dim) pooled neighbor context or None.
         Returns occ_logits (M,8,2), ctx (M,8,dim), guide_logits (M,9) or None.
         """
         conds = [self.h_proj(h_v).unsqueeze(1)]  # (M,1,dim)
         guide_logits = None
         if self.use_global and g is not None:
             conds.append(self.g_proj(g).unsqueeze(1))
+        if self.use_neighbors and neigh is not None:
+            conds.append(self.n_proj(neigh).unsqueeze(1))
         if self.use_guiding:
             guide_logits = self.guide_head(h_v)  # (M,9) from parent context
             if guide_count is None:
@@ -92,17 +98,27 @@ class FOAR(nn.Module):
         self.share_weights = share_weights
         self.use_global = use_global
         self.use_guiding = use_guiding
+        self.use_neighbors = use_neighbors
         self.flip_prob = flip_prob
-        if use_neighbors:
-            raise NotImplementedError("neighbor conditioning added in ablation phase")
         self.depth_emb = nn.Embedding(depth + 1, dim)
         self.octant_emb = nn.Embedding(8, dim)
         self.root = nn.Parameter(torch.zeros(dim))  # learned root context
         n_nodes = 1 if share_weights else (depth - base_depth)
         self.nodes = nn.ModuleList([
-            FOARNode(dim, layers, heads, mlp_ratio, dropout, use_global, use_guiding)
+            FOARNode(dim, layers, heads, mlp_ratio, dropout, use_global, use_guiding,
+                     use_neighbors)
             for _ in range(n_nodes)])
         self.apply(_init)
+
+    def _neighbor_ctx(self, octree, d, H):
+        """Mean-pool the 26 local-neighbor parent contexts (-1 entries masked)."""
+        neigh = octree.get_neigh(d, "333", 1, nempty=True)  # (M,27) nonempty idx
+        neigh = torch.cat([neigh[:, :13], neigh[:, 14:]], dim=1)  # drop center
+        mask = (neigh >= 0)
+        idx = neigh.clamp(min=0)
+        gathered = H[idx] * mask.unsqueeze(-1)              # (M,26,dim)
+        cnt = mask.sum(1, keepdim=True).clamp(min=1)
+        return gathered.sum(1) / cnt                        # (M,dim)
 
     def _node(self, d):
         return self.nodes[0] if self.share_weights else self.nodes[d - self.base_depth]
@@ -143,7 +159,8 @@ class FOAR(nn.Module):
             if self.training and self.flip_prob > 0:  # context self-correction noise
                 Hin = H + self.flip_prob * torch.randn_like(H)
             gc = target.sum(1) if self.use_guiding else None
-            occ_logits, ctx, guide_logits = self._node(d)(tok, Hin, g, gc)
+            neigh = self._neighbor_ctx(octree, d, H) if self.use_neighbors else None
+            occ_logits, ctx, guide_logits = self._node(d)(tok, Hin, g, gc, neigh)
             loss = nn.functional.cross_entropy(occ_logits.reshape(-1, 2), target.reshape(-1))
             if guide_logits is not None:
                 loss = loss + 0.1 * nn.functional.cross_entropy(guide_logits, target.sum(1))
@@ -175,7 +192,8 @@ class FOAR(nn.Module):
             g = None
             if self.use_global:
                 g = torch.where(g_cnt > 0, g_sum / g_cnt.clamp(min=1), self.root[None])[bid]
-            occ_logits, ctx, _ = self._node(d)(tok, H, g, None)
+            neigh = self._neighbor_ctx(octree, d, H) if self.use_neighbors else None
+            occ_logits, ctx, _ = self._node(d)(tok, H, g, None, neigh)
             occ = _sample_occ(occ_logits, temperature)
             if self.use_global:
                 s, c = _scatter_mean_sum(ctx.mean(1), bid, batch_size)
