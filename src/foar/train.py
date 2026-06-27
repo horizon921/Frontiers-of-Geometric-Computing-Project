@@ -23,7 +23,9 @@ def build_model(cfg: Config):
     elif cfg.model == "foar":
         return FOAR(**common, share_weights=cfg.share_weights,
                     use_global=cfg.use_global, use_guiding=cfg.use_guiding,
-                    use_neighbors=cfg.use_neighbors, flip_prob=cfg.flip_prob)
+                    use_neighbors=cfg.use_neighbors, flip_prob=cfg.flip_prob,
+                    use_coarse_grid=cfg.use_coarse_grid,
+                    coarse_grid_depth=cfg.coarse_grid_depth)
     raise ValueError(cfg.model)
 
 

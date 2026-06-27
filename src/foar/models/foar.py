@@ -95,17 +95,26 @@ class FOAR(nn.Module):
     def __init__(self, dim=256, layers=4, heads=8, base_depth=1, depth=6,
                  mlp_ratio=4.0, dropout=0.0, share_weights=True,
                  use_global=True, use_guiding=True, use_neighbors=False,
-                 flip_prob=0.0, use_checkpoint=False, **_):
+                 flip_prob=0.0, use_checkpoint=False, use_coarse_grid=False,
+                 coarse_grid_depth=None, **_):
         super().__init__()
         self.dim = dim
         self.base_depth = base_depth
         self.depth = depth
         self.max_grid = 2 ** depth
         self.share_weights = share_weights
-        self.use_global = use_global
+        self.use_global = use_global or use_coarse_grid
         self.use_guiding = use_guiding
         self.use_neighbors = use_neighbors
         self.flip_prob = flip_prob
+        # coarse-silhouette global conditioning: every deep node sees the coarse
+        # occupancy grid (a strong GLOBAL structure signal; cost O(N x R^3), cheap).
+        self.use_coarse_grid = use_coarse_grid
+        self.coarse_grid_depth = coarse_grid_depth or (base_depth + 2)
+        if use_coarse_grid:
+            R3 = (2 ** self.coarse_grid_depth) ** 3
+            self.grid_embed = nn.Sequential(nn.Linear(R3, dim), nn.GELU(),
+                                            nn.Linear(dim, dim))
         self.depth_emb = nn.Embedding(depth + 1, dim)
         self.octant_emb = nn.Embedding(8, dim)
         self.root = nn.Parameter(torch.zeros(dim))  # learned root context
@@ -129,6 +138,14 @@ class FOAR(nn.Module):
     def _node(self, d):
         return self.nodes[0] if self.share_weights else self.nodes[d - self.base_depth]
 
+    def _coarse_grid_g(self, octree):
+        """(B, dim) embedding of the coarse occupancy grid at coarse_grid_depth."""
+        import ocnn
+        cd = self.coarse_grid_depth
+        occ = (octree.children[cd] >= 0).float().unsqueeze(1)        # (nnum[cd],1)
+        vox = ocnn.nn.octree2voxel(occ, octree, cd, nempty=False)     # (B,R,R,R,1)
+        return self.grid_embed(vox.reshape(vox.shape[0], -1))         # (B,dim)
+
     def _octant_tokens(self, parent_coords, child_depth):
         """parent_coords (M,3) at depth d -> (M,8,dim) octant tokens for depth d+1."""
         off = octant_offsets(parent_coords.device)  # (8,3)
@@ -149,16 +166,20 @@ class FOAR(nn.Module):
         H = self.root[None].expand(nb, self.dim).contiguous()
         g_sum = torch.zeros(B, self.dim, device=device)
         g_cnt = torch.zeros(B, 1, device=device)
+        g_grid = None
         total_loss = 0.0
         total_acc = 0.0
         n_terms = 0
         for d in range(self.base_depth, self.depth):
-            M = int(octree.nnum_nempty[d])
             pcoords = ou.nonempty_octant_coords(octree, d)
             bid = ou.nonempty_batch_id(octree, d)
             tok = self._octant_tokens(pcoords, d + 1)
             g = None
-            if self.use_global:
+            if self.use_coarse_grid and d > self.coarse_grid_depth:
+                if g_grid is None:
+                    g_grid = self._coarse_grid_g(octree)
+                g = g_grid[bid]
+            elif self.use_global:
                 g = torch.where(g_cnt > 0, g_sum / g_cnt.clamp(min=1), self.root[None])[bid]
             target = ou.child_occupancy(octree, d)  # (M,8)
             Hin = H
@@ -191,12 +212,17 @@ class FOAR(nn.Module):
         H = self.root[None].expand(nb, self.dim).contiguous()
         g_sum = torch.zeros(batch_size, self.dim, device=device)
         g_cnt = torch.zeros(batch_size, 1, device=device)
+        g_grid = None
         for d in range(self.base_depth, self.depth):
             pcoords = ou.nonempty_octant_coords(octree, d)
             bid = ou.nonempty_batch_id(octree, d)
             tok = self._octant_tokens(pcoords, d + 1)
             g = None
-            if self.use_global:
+            if self.use_coarse_grid and d > self.coarse_grid_depth:
+                if g_grid is None:
+                    g_grid = self._coarse_grid_g(octree)
+                g = g_grid[bid]
+            elif self.use_global:
                 g = torch.where(g_cnt > 0, g_sum / g_cnt.clamp(min=1), self.root[None])[bid]
             neigh = self._neighbor_ctx(octree, d, H) if self.use_neighbors else None
             occ_logits, ctx, _ = self._node(d)(tok, H, g, None, neigh)
