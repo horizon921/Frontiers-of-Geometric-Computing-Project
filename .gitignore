@@ -13,3 +13,11 @@ wandb/
 *.ply
 *.obj
 *.off
+
+# experiment outputs (checkpoints -> 北大网盘; samples/metrics regenerated)
+experiments/*/ckpt.pt
+experiments/*/*.npz
+experiments/*/*.png
+experiments/*/*.obj
+experiments/*/samples_metrics.json
+experiments/*/sweep.json
