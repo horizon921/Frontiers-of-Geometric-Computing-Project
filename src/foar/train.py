@@ -25,7 +25,10 @@ def build_model(cfg: Config):
                     use_global=cfg.use_global, use_guiding=cfg.use_guiding,
                     use_neighbors=cfg.use_neighbors, flip_prob=cfg.flip_prob,
                     use_coarse_grid=cfg.use_coarse_grid,
-                    coarse_grid_depth=cfg.coarse_grid_depth)
+                    coarse_grid_depth=cfg.coarse_grid_depth,
+                    use_coarse_attn=cfg.use_coarse_attn,
+                    coarse_attn_depth=cfg.coarse_attn_depth,
+                    coarse_attn_layers=cfg.coarse_attn_layers)
     raise ValueError(cfg.model)
 
 

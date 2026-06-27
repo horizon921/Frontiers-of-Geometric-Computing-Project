@@ -30,6 +30,9 @@ class Config:
     use_neighbors: bool = False
     use_coarse_grid: bool = False
     coarse_grid_depth: int | None = None
+    use_coarse_attn: bool = False
+    coarse_attn_depth: int | None = None
+    coarse_attn_layers: int = 4
     flip_prob: float = 0.0
     # optim
     lr: float = 3e-4

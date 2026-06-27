@@ -96,7 +96,8 @@ class FOAR(nn.Module):
                  mlp_ratio=4.0, dropout=0.0, share_weights=True,
                  use_global=True, use_guiding=True, use_neighbors=False,
                  flip_prob=0.0, use_checkpoint=False, use_coarse_grid=False,
-                 coarse_grid_depth=None, **_):
+                 coarse_grid_depth=None, use_coarse_attn=False,
+                 coarse_attn_depth=None, coarse_attn_layers=4, **_):
         super().__init__()
         self.dim = dim
         self.base_depth = base_depth
@@ -115,6 +116,17 @@ class FOAR(nn.Module):
             R3 = (2 ** self.coarse_grid_depth) ** 3
             self.grid_embed = nn.Sequential(nn.Linear(R3, dim), nn.GELU(),
                                             nn.Linear(dim, dim))
+        # HYBRID: cross-parent attention at coarse depths (<= coarse_attn_depth) so
+        # coarse nodes COORDINATE (e.g. left/right wing), then efficient recursion at
+        # fine depths. Coarse levels are small -> O(M^2) here is cheap.
+        self.coarse_attn_depth = coarse_attn_depth if coarse_attn_depth is not None \
+            else (base_depth + 2)
+        self.use_coarse_attn = use_coarse_attn
+        if use_coarse_attn:
+            from .blocks import TransformerBlock as _TB
+            self.coarse_pos = nn.Linear(dim, dim)
+            self.coarse_blocks = nn.ModuleList(
+                [_TB(dim, heads, mlp_ratio, dropout) for _ in range(coarse_attn_layers)])
         self.depth_emb = nn.Embedding(depth + 1, dim)
         self.octant_emb = nn.Embedding(8, dim)
         self.root = nn.Parameter(torch.zeros(dim))  # learned root context
@@ -137,6 +149,14 @@ class FOAR(nn.Module):
 
     def _node(self, d):
         return self.nodes[0] if self.share_weights else self.nodes[d - self.base_depth]
+
+    def _coarse_coordinate(self, H, bid, B):
+        """Cross-parent self-attention within each shape (coarse coordination)."""
+        x = (H + self.coarse_pos(H)).unsqueeze(0)          # (1,M,dim)
+        mask = (bid[:, None] == bid[None, :])              # (M,M) same shape
+        for blk in self.coarse_blocks:
+            x = blk(x, attn_mask=mask)
+        return x[0]                                        # (M,dim)
 
     def _coarse_grid_g(self, octree):
         """(B, dim) embedding of the coarse occupancy grid at coarse_grid_depth."""
@@ -174,6 +194,8 @@ class FOAR(nn.Module):
             pcoords = ou.nonempty_octant_coords(octree, d)
             bid = ou.nonempty_batch_id(octree, d)
             tok = self._octant_tokens(pcoords, d + 1)
+            if self.use_coarse_attn and d <= self.coarse_attn_depth:
+                H = self._coarse_coordinate(H, bid, B)  # coordinate coarse parents
             g = None
             if self.use_coarse_grid and d > self.coarse_grid_depth:
                 if g_grid is None:
@@ -217,6 +239,8 @@ class FOAR(nn.Module):
             pcoords = ou.nonempty_octant_coords(octree, d)
             bid = ou.nonempty_batch_id(octree, d)
             tok = self._octant_tokens(pcoords, d + 1)
+            if self.use_coarse_attn and d <= self.coarse_attn_depth:
+                H = self._coarse_coordinate(H, bid, batch_size)
             g = None
             if self.use_coarse_grid and d > self.coarse_grid_depth:
                 if g_grid is None:
