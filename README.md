@@ -94,7 +94,30 @@ uv run python -m pytest tests/ -q
 关键正确性门：八叉树占据 roundtrip、父→子上下文 scatter 对齐（FOAR 递归核心）、
 八分体偏移与 ocnn 一致、过拟合 4 形状（`scripts/overfit.py`）。
 
-## 研究材料
+## 主要结果（ShapeNet airplane, val, best-temp）
 
-`research/` 含对 FGM、OctGPT、O-CNN 的深度代码阅读笔记，及三份综述与研究综合
-`RESEARCH_SYNTHESIS.md`。`docs/superpowers/` 含设计文档与实现计划。
+| 深度 | 模型 | 1-NNA↓(→50) | COV↑ | MMD↓(×10³) | JSD↓ |
+|---|---|---|---|---|---|
+| D=6 | Flat-AR (baseline) | 98.3 | 11.3 | 6.44 | 22.7 |
+| D=6 | Basic FOAR | 100.0 | 2.3 | 22.1 | 48.1 |
+| D=6 | **Hybrid FOAR (ours)** | 99.1 | 10.2 | 6.90 | 21.5 |
+
+诚实的科学结论链：**基本 FOAR 显著逊于扁平基线**（COV 2–4% vs 11–13%）→ 消融表明
+全局/引导/邻居/粗网格条件均无法修复，根因是**粗层节点缺乏协调**（机翼无法形成）→
+提出 **Hybrid FOAR**（粗层廉价跨节点注意力 + 细层高效递归）**恢复到扁平水平质量**。
+效率上，加梯度检查点后 FOAR 在 depth-7 显存减半（4.2 vs 7.8GB）、可处理 ~2× 更长序列。
+
+## 交付物
+
+- **代码**：本仓库（`src/`、`scripts/`、`configs/`、`tests/`）。
+- **报告**：`report/report.tex`（中文 LaTeX，Overleaf 编译；图在 `report/figures/`）。
+- **数据**：ShapeNetPart airplane（`scripts/download_data.py` 自动下载，见上）。
+- **模型参数**：`experiments/<name>/ckpt.pt`（每个 ~25MB，共 ~350MB）。体积较大，建议
+  上传北大网盘后提供下载链接；`train.log` 已随仓库保留作为训练记录。
+- **研究材料**：`research/`（FGM/OctGPT/O-CNN 代码阅读笔记 + 3 份综述 + `RESEARCH_SYNTHESIS.md`），
+  `docs/superpowers/`（设计文档与实现计划）。
+
+## 集群训练（可选）
+
+辅助实验（depth-5、消融、Hybrid）通过 SenseCore ACP 在 H100 上并行训练
+（`scripts/acp/`）；本地 2×4090 亦可完整复现（见上「训练」）。
