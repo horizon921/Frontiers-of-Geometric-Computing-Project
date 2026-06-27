@@ -126,12 +126,12 @@ H_d \leftarrow \mathrm{CrossParentAttn}\big(H_d;\ \text{mask}=[\,\mathrm{batch}(
 \multirow{3}{*}{$D{=}5$}
  & 扁平基线 Flat-AR        & 6.39M & 98.98 & 5.79 & 12.8 & 24.90 \\
  & 基本 FOAR               & 6.52M & 100.0 & 18.06 & 3.8 & 44.50 \\
- & \textbf{Hybrid FOAR}$^{\dagger}$ & 9.68M & \textbf{98.85} & \textbf{8.21} & \textbf{9.2} & \textbf{25.61} \\
+ & \textbf{Hybrid FOAR}$^{\dagger}$ & 9.68M & \textbf{98.98} & \textbf{5.76} & \textbf{8.4} & \textbf{26.24} \\
 \midrule
 \multirow{3}{*}{$D{=}6$}
  & 扁平基线 Flat-AR        & 6.39M & 98.34 & 6.44 & 11.3 & 22.67 \\
  & 基本 FOAR               & 6.53M & 100.0 & 22.08 & 2.3 & 48.14 \\
- & \textbf{Hybrid FOAR}$^{\dagger}$ & 9.7M & \res{[训练中]} & \res{--} & \res{--} & \res{--} \\
+ & \textbf{Hybrid FOAR}$^{\dagger}$ & 9.7M & \textbf{99.10} & \textbf{6.90} & \textbf{10.2} & \textbf{21.45} \\
 \bottomrule
 \end{tabular}
 \end{table}
@@ -184,8 +184,14 @@ FOAR      & 6 & 5671  & 6.53M & 0.201 & 1.45 \\
 
 \begin{figure}[H]\centering
 \includegraphics[width=\textwidth]{figures/d5_compare.png}
-\caption{depth-5 定性对比。上：真实参考；中：扁平基线（形成机翼）；下：基本 FOAR（无翼肿块）。Hybrid 的样本恢复机翼（见补充图 \texttt{figures/samples.png}）。}
+\caption{depth-5 无条件生成定性对比（四行，自上而下）：真实参考、扁平基线（形成清晰机翼）、基本 FOAR（无翼肿块、脱离流形）、\textbf{Hybrid FOAR（我们的方法，恢复机翼结构）}。粗到细递归过程见图~\ref{fig:c2f}。}
 \label{fig:d5}
+\end{figure}
+
+\begin{figure}[H]\centering
+\includegraphics[width=0.95\textwidth]{figures/coarse_to_fine.png}
+\caption{FOAR 的由粗到细递归生成：同一样本在深度 $2\to6$（$4^3\to64^3$）逐层细化。每个非空节点被递归展开为 8 个子节点，空子树从不实例化。}
+\label{fig:c2f}
 \end{figure}
 
 \section{讨论与局限}
