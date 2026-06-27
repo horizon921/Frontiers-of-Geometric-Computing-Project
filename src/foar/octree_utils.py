@@ -143,12 +143,36 @@ def octree_to_points(octree: Octree, depth: int, n: int = 2048, batch_idx: int =
     return xyz[idx].astype(np.float32)
 
 
+def octree_to_points_clean(octree: Octree, depth: int, n: int = 2048,
+                           batch_idx: int = 0, seed: int | None = None) -> np.ndarray:
+    """Like octree_to_points but keeps only the LARGEST 26-connected component of
+    the occupancy grid (removes floating speckle). Fair cleanup applied to both
+    generated and reference shapes (real shapes are connected -> ~no-op)."""
+    from scipy import ndimage
+
+    grid = octree_to_voxel_grid(octree, depth, batch_idx)  # (R,R,R) {0,1}
+    if grid.sum() == 0:
+        return np.zeros((n, 3), np.float32)
+    lab, k = ndimage.label(grid, structure=np.ones((3, 3, 3)))
+    if k > 1:
+        sizes = np.bincount(lab.ravel())
+        sizes[0] = 0
+        grid = (lab == sizes.argmax()).astype(np.float32)
+    coords = np.argwhere(grid > 0).astype(np.float32)  # (M,3) in [0,R)
+    R = 2 ** depth
+    xyz = (coords + 0.5) / R * 2.0 - 1.0
+    rng = np.random.default_rng(seed)
+    idx = rng.choice(len(xyz), n, replace=len(xyz) < n)
+    return xyz[idx].astype(np.float32)
+
+
 def octree_points_all(octree: Octree, depth: int, n: int = 2048,
-                      seed: int | None = None) -> np.ndarray:
+                      seed: int | None = None, clean: bool = True) -> np.ndarray:
     """(B, n, 3) point clouds, one per batch element of a batched octree."""
     B = octree.batch_size
-    return np.stack([octree_to_points(octree, depth, n, batch_idx=i,
-                                      seed=(None if seed is None else seed + i))
+    fn = octree_to_points_clean if clean else octree_to_points
+    return np.stack([fn(octree, depth, n, batch_idx=i,
+                        seed=(None if seed is None else seed + i))
                      for i in range(B)])
 
 

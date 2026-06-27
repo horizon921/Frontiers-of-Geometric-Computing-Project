@@ -31,7 +31,7 @@ def main():
         xyz, nrm = sp.load_pointcloud(p)
         xyz = sp.normalize(xyz)
         oct = ou.build_octree(xyz, nrm, args.depth, args.full_depth)
-        pts.append(ou.octree_to_points(oct, args.depth, args.n, seed=k))
+        pts.append(ou.octree_to_points_clean(oct, args.depth, args.n, seed=k))
     pts = np.stack(pts)
     out = os.path.join(CACHE, f"ref_d{args.depth}_{args.split}.npz")
     np.savez(out, ref=pts)
