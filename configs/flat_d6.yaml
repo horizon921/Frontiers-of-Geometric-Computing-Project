@@ -1,0 +1,16 @@
+name: flat_d6
+model: flat
+depth: 6
+full_depth: 2
+dim: 256
+layers: 8
+heads: 8
+dropout: 0.1
+lr: 3.0e-4
+weight_decay: 0.05
+epochs: 600
+batch_size: 16
+warmup_epochs: 10
+augment: true
+num_workers: 8
+ckpt_interval: 50

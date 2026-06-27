@@ -9,15 +9,16 @@ import torch.nn.functional as F
 
 
 def posenc_3d(coords: torch.Tensor, dim: int, max_grid: int) -> torch.Tensor:
-    """Sinusoidal 3D positional encoding.
+    """Sinusoidal 3D positional encoding for arbitrary ``dim``.
 
     coords: (M,3) integer voxel coords; max_grid: resolution to normalize against.
-    Returns (M, dim). dim split into 3; each axis uses sin/cos at geometric freqs.
+    Builds sin/cos features per axis at the largest multiple-of-6 width <= a
+    ceiling, then truncates to exactly ``dim`` channels.
     """
-    assert dim % 6 == 0, "pos dim must be divisible by 6"
-    d_axis = dim // 3
-    half = d_axis // 2
     device = coords.device
+    d6 = ((dim + 5) // 6) * 6        # round up to a multiple of 6
+    d_axis = d6 // 3
+    half = d_axis // 2
     pos = coords.float() / max_grid  # (M,3) in [0,1)
     freqs = torch.exp(
         torch.arange(half, device=device).float() * (-math.log(10000.0) / max(half - 1, 1))
@@ -26,7 +27,7 @@ def posenc_3d(coords: torch.Tensor, dim: int, max_grid: int) -> torch.Tensor:
     for a in range(3):
         ang = pos[:, a:a + 1] * freqs[None, :] * (2 * math.pi)  # (M,half)
         out.append(torch.cat([torch.sin(ang), torch.cos(ang)], dim=1))  # (M,d_axis)
-    return torch.cat(out, dim=1)  # (M,dim)
+    return torch.cat(out, dim=1)[:, :dim].contiguous()  # (M,dim)
 
 
 class SelfAttention(nn.Module):
