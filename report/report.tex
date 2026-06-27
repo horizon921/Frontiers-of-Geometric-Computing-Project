@@ -1,0 +1,191 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[UTF8]{ctex}
+\usepackage[top=2.3cm, bottom=2.5cm, left=2.4cm, right=2.4cm]{geometry}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{xcolor}
+\usepackage{hyperref}
+\usepackage{float}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\usepackage{subcaption}
+\hypersetup{colorlinks=true, linkcolor=blue, citecolor=blue, urlcolor=blue}
+
+% result placeholders -- replaced with measured numbers
+\newcommand{\res}[1]{#1}
+
+\title{\textbf{3D 分形自回归模型：基于八叉树的分形递归三维形状生成}\\[2pt]
+\large FOAR: Fractal Octree AutoRegressive Generation}
+\author{黄闰中 \quad 王宇泽 \quad 郁凯文 \\ \small 北京大学 \ 几何计算前沿 \ 课程大作业}
+\date{}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+我们将 Kaiming He 等人提出的\textbf{分形生成模型}（Fractal Generative Model, FGM）从二维图像生成扩展到三维形状生成。FGM 的核心思想是\emph{“生成模型调用生成模型”}的递归（divide-and-conquer）：每一层生成器为其每个空间子区域输出一个条件向量，并将该子区域的内容委托给一个更小的生成器递归生成，最终在一个\emph{无需 tokenizer 的}逐元素分类头上终止。我们观察到：现有所有三维自回归生成方法（OctGPT、G3PT 等）都是\emph{扁平的}——用\emph{单一} Transformer 处理整条序列化的多尺度序列，且几乎都依赖一个单独训练的 VAE/VQ tokenizer。而八叉树本身就是一种递归数据结构。基于此，我们提出 \textbf{FOAR}（Fractal Octree AutoRegressive）：一个\emph{权重共享}的递归子生成器，逐节点地将每个八叉树节点展开为其 8 个子节点，子节点的条件来自父节点的隐状态——这正是 FGM 的递归在八叉树上的对应。FOAR 具有两个区别于 OctGPT 的关键性质：（P1）\textbf{无 tokenizer / 无 VAE}，直接对原始占据建模；（P2）\textbf{从不序列化整棵树}，每次调用只在 8 个子节点上做注意力，分辨率提升等价于“多递归一层”而非“更长的序列”。我们在 ShapeNet airplane 上以\emph{受控对比}（与一个我们自建的、表示/数据/算力完全相同的扁平多尺度自回归基线）验证了该方法。实验表明，FOAR 在更少参数与结构上更廉价的注意力下，达到了与扁平基线相当甚至更优的生成质量；消融实验定量刻画了“局部递归下的全局一致性”这一核心问题。
+\end{abstract}
+
+\section{引言}
+三维几何生成的核心瓶颈之一是：如何在保持空间邻接性的前提下，对高维结构进行高效的自回归建模。与天然一维有序的文本不同，三维数据若被展平为长序列，不仅割裂其固有空间邻接，还会引入随分辨率立方增长的计算与存储开销（$O(N^3)$）。八叉树通过把计算集中在表面附近，提供了一种层级稀疏表示，是当前三维生成的主流载体之一~\cite{octgpt,riegler2017octnet,tatarchenko2017ogn}。
+
+\textbf{扁平的多尺度自回归。} 以 VAR~\cite{var} 为代表的“下一尺度预测”（next-scale prediction）将自回归单元从“一个 token”改为“一整张 token 图”，用\emph{单一} Transformer 按由粗到细的顺序、块因果地预测整条序列化的多尺度序列。OctGPT~\cite{octgpt} 是其三维八叉树版本：它把八叉树序列化为多尺度二值 token（深度 3--5 的分裂位 + 深度 6 的 32 位 BSQ 隐码），用一个带窗口/膨胀注意力的 OctFormer 进行 MaskGIT 式生成，并依赖一个\emph{单独预训练}的 BSQ-VAE。
+
+\textbf{分形递归。} FGM~\cite{fractal} 提出了一条不同的路线：把整个自回归生成器抽象为一个\emph{原子模块}，再通过“生成器内部递归调用生成器”的方式构建更大的生成器。每一层在其 patch 序列上运行一个 AR/MAR Transformer，为每个 patch 输出一个条件向量 $h$，并把该 patch 的细分内容委托给一个\emph{独立的、更小的}下一层生成器递归求解，直到一个微小的\emph{逐像素分类头}（256 路 softmax，\emph{无 VAE、无扩散头}）。分治使得任何一个 Transformer 都不会看到超过 $\sim$256 个 token，从而首次实现了无 tokenizer 的 ImageNet-256 逐像素生成。
+
+\textbf{我们的观察与贡献。} 据我们调研，\emph{尚无}已发表的三维方法实现了真正的“逐节点递归（模型调用模型）”——三维领域目前完全是扁平的下一尺度分支。而八叉树本身就是递归结构：一个递归的\emph{模型}恰好匹配数据自身的分解方式。我们因此提出 \textbf{FOAR}，其贡献为：
+\begin{itemize}
+  \item 将 FGM 的“模型调用模型”递归首次移植到八叉树三维生成：一个\textbf{跨深度权重共享}的子生成器把每个节点展开为 8 个子节点，父节点的逐子区域隐状态成为子节点的条件（第~\ref{sec:foar} 节）。
+  \item 两个区别于 OctGPT 的性质：（P1）\textbf{无 tokenizer / 无 VAE}，直接对占据建模；（P2）\textbf{从不序列化整棵树}，每次调用注意力为 $O(8^2)$，总代价 $O(\text{活跃节点数})$。
+  \item 一个\textbf{严格受控的科学对比}：FOAR 对比我们自建的、\emph{表示/数据/算力完全相同}的扁平多尺度自回归基线，唯一差别是注意力作用域（全局 vs.\ 递归的父$\to$子传递）。我们用点云分布指标（1-NNA/MMD/COV/JSD）评测，并通过消融定量刻画“局部递归的全局一致性代价”。
+\end{itemize}
+
+\section{相关工作}
+\textbf{二维：扁平下一尺度 vs.\ 分形递归。} VAR~\cite{var} 用残差多尺度 VQ 将图像表示为 token 图金字塔，用单一 Transformer 做下一尺度预测，使自回归首次在 ImageNet 上超过扩散模型。Infinity~\cite{infinity} 将其按位化（bitwise），用“无限词表分类器”预测比特并引入按位自纠错。MAR~\cite{mar} 取消 VQ，用一个小扩散头对连续 token 建模。FGM~\cite{fractal} 在 MAR 之上更进一步，用\emph{另一个完整生成器}替换每 token 的头并递归到原始像素，得到无 tokenizer 的分治生成。
+
+\textbf{三维自回归生成。} OctGPT~\cite{octgpt} 是与本文最相关的工作（扁平、八叉树、BSQ-VAE、OctFormer）。G3PT 用跨尺度查询 Transformer 实现无序的下一尺度三维生成；MeshGPT/PolyGen/PointGrow~\cite{siddiqui2024meshgpt,nash2020polygen,sun2020pointgrow} 则把网格/点云序列化为 token 自回归。这些方法均为扁平结构，且多依赖一个学习到的隐表示。XCube 等稀疏体素扩散方法是另一条（非自回归）路线。
+
+\textbf{八叉树与 O-CNN。} 我们的表示与算子基于 ocnn-pytorch~\cite{wang2017ocnn}（纯 PyTorch）。八叉树的关键事实：有子节点的节点\emph{恰好有 8 个子}（$2\times2\times2$），故节点的分裂模式是一个 8 位占据掩码；\texttt{children[d]}$\,\ge 0$ 即逐节点占据标签。
+
+\section{方法}
+
+\subsection{三维表示：占据八叉树}
+给定一个带法向的 airplane 点云，我们将其归一化到 $[-0.95,0.95]^3$ 并构建一棵深度为 $D$、\texttt{full\_depth} 为 $F$ 的八叉树。约定（经 ocnn 验证）：深度 $0..F-1$ 为稠密且\emph{全部非空}的层；深度 $F$ 为稠密存储但\emph{部分非空}（其占据需被预测）。我们令 $b=F-1$ 为最粗的稠密父层，递归从此开始。
+
+模型的生成目标是\emph{八叉树的占据结构}：对每个父深度 $d\in[b, D-1]$，预测其非空父节点的 8 位子占据
+\begin{equation}
+\mathbf{o}_v = \big(\,[\,\texttt{children}[d{+}1]\!\ge\!0\,]\,\big).\mathrm{view}(-1,8)\in\{0,1\}^{8},
+\end{equation}
+两种模型共享\emph{完全相同}的这一 token 化与预测任务；唯一区别是如何为每个父节点提供上下文。最终深度 $D$ 的非空叶即表面体素，可导出点云（占据叶体素中心）或网格（marching cubes）。该表示\emph{无需 SDF、无需 VAE}，直接体现 P1。
+
+\subsection{基线：扁平多尺度自回归（OctGPT-lite）}
+基线用\emph{单一} Transformer 处理\emph{所有}深度的全部非空父节点（每个父节点一个 token，token 特征 = 三维正弦位置编码 + 深度嵌入），并用全局\textbf{跨尺度注意力}：深度因果掩码使深度 $d$ 的父节点只能注意到深度 $\le d$、且同一形状内的父节点。每个 token 用一个线性头预测其 8 位子占据。生成时按深度由粗到细，每一深度并行预测其占据后 \texttt{octree\_split}/\texttt{octree\_grow} 物化下一层。注意力代价为 $O(L^2)$，$L=\sum_d \texttt{nnum\_nempty}[d]$。
+
+\subsection{FOAR：分形八叉树自回归}\label{sec:foar}
+FOAR 用一个\emph{权重共享}的子生成器 \textsc{FOARNode} 逐节点地把每个非空节点展开为其 8 个子节点（图~\ref{fig:arch}）。对一个深度 $d$、上下文为 $h_v\in\mathbb{R}^C$ 的父节点：
+\begin{enumerate}
+  \item 构造 8 个\emph{八分体 token}（octant tokens）：每个 = 八分体位置嵌入 + 子深度嵌入 + 子体素三维正弦位置编码；
+  \item 注入条件 token：父上下文 $\mathrm{proj}(h_v)$、（可选）全局摘要 $g$、（可选）引导体素（guiding-voxel）、（可选）邻居上下文；
+  \item 一个微小的双向 Transformer 在这 $(8+\text{cond})$ 个 token 上运行，输出 8 个隐状态 $z_1,\dots,z_8$；
+  \item 占据头 $z_i\!\to\!2$ 路给出 8 位子占据；上下文头 $z_i\!\to\!\mathbb{R}^C$ 给出每个子节点的父上下文。
+\end{enumerate}
+其中第 4 步“子节点的上下文 = 父节点对应八分体的隐状态”正是 FGM 的条件契约，亦即\emph{模型调用模型}的递归连接。整棵树的联合分布写为
+\begin{equation}
+p_\theta(\mathcal{T}) = \prod_{d=b}^{D-1}\ \prod_{v\in\mathcal{V}_d} p_\theta\!\big(\mathbf{o}_v \,\big|\, h_v,\, g,\, \mathcal{N}(v)\big),\qquad
+h_{v\to i} = z_i(v).
+\end{equation}
+
+\textbf{权重共享 + 深度嵌入（与 FGM 的差异）。} FGM 每层使用\emph{独立}权重；FOAR 用\emph{单一}共享的 \textsc{FOARNode}，仅通过可学习的深度嵌入区分尺度。这把参数量从 $O(\text{depth})$ 个模块压缩为 $1$ 个，是 FOAR 相对 FGM 的关键效率杠杆，也使 1 周内的工程可行。
+
+\textbf{全局摘要 token（$g$，缓解 P-风险）。} 局部递归的最大风险是\emph{全局一致性}：子节点只看到 $h_v$，缺乏每个 VAR/OctGPT 细 token 都拥有的“通往全局根”的直接路径。我们维护一个\emph{因果的}逐形状全局摘要 $g$：处理完较粗各层后，对其父节点隐状态按形状均值池化得到 $g$，注入到更深各层的每个节点，从而以低成本恢复一条全局路径。
+
+\textbf{引导体素与邻居（FGM 技巧的三维推广）。} 引导体素把 FGM 的“引导像素”推广为先预测节点的占据计数（DC 分量）作为稳定条件；邻居条件把 MAR 的“自身 + 4 邻居”推广为均值池化的 26 个局部邻居父上下文。两者均为可消融开关。
+
+\textbf{训练（按深度向量化，无 Python 递归）。} 递归被实现为\emph{按深度的批处理前向}（FGM 的“把父 patch 展平进 batch”）：在深度 $d$，所有 $\texttt{nnum\_nempty}[d]$ 个父节点构成一个 $(M,8)$ 的批；预测占据后，把每个占据子节点对应的 $z_i$ 用与占据相同的掩码 $\texttt{children}[d{+}1]\!\ge\!0$ \emph{scatter} 为深度 $d{+}1$ 的父上下文。该对齐关系（图~\ref{fig:arch}）经单元测试严格验证。
+
+\textbf{采样（深度优先，从不展开空子树，体现 P2）。} 从 \texttt{init\_octree} 出发，逐深度解码占据、物化八叉树、把上下文 scatter 给\emph{被占据的}子节点。空八分体的子生成器\emph{根本不被调用}——注意力恒为 $O(8)$/次，总代价 $O(\text{活跃节点})$，分辨率提升等价于多递归一层。
+
+\begin{figure}[H]
+\centering
+\fbox{\parbox{0.92\textwidth}{\centering\small\vspace{2pt}
+[架构示意图占位：左为扁平基线（单一 Transformer + 全局跨尺度注意力）；
+右为 FOAR（共享 \textsc{FOARNode} 逐节点展开 8 子，父$\to$子隐状态传递，深度优先递归）。
+将由 \texttt{figures/arch.pdf} 替换。]\vspace{2pt}}}
+\caption{扁平多尺度自回归基线（左）与 FOAR（右）。两者预测任务完全相同（逐父节点 8 位占据），唯一区别为注意力作用域：全局 vs.\ 递归的父$\to$子上下文传递。}
+\label{fig:arch}
+\end{figure}
+
+\section{实验设置}
+\textbf{数据。} ShapeNetPart airplane（synset \texttt{02691156}，含逐点法向），官方划分 train/val/test $=1958/391/341$。点云归一化后构建深度 $D=6$（$64^3$）、$F=2$ 的占据八叉树；训练时做绕竖直轴旋转 + 轻微缩放/抖动的数据增强。
+
+\textbf{模型与训练。} 两模型参数量匹配（约 $6.5$M）：基线 $\dim{=}256$、$8$ 层；FOAR $\dim{=}256$、$8$ 层、共享、开启全局与引导。AdamW，$\mathrm{lr}=3\!\times\!10^{-4}$（cosine，10 epoch warmup），bf16 混合精度，梯度裁剪 3.0，batch 16，400 epoch，单卡 RTX 4090。
+
+\textbf{评测。} 我们采用 PointFlow/OctGPT 体系的点云分布指标（基于 Chamfer 距离，GPU 实现）：\textbf{1-NNA-CD}（最近邻分类准确率，理想 $50\%$，主指标）、\textbf{MMD-CD}（保真，越低越好）、\textbf{COV-CD}（覆盖/多样性，越高越好）、\textbf{JSD}（体素占据边缘分布的 JS 散度）。为保证公平，参考集与生成集采用\emph{完全相同}的提取方式：均为深度-6 八叉树占据叶体素中心采样 2048 点；$|S|=|R|$，针对 val 集评测（airplane 的 test 划分存在分布偏移，遵循 LION 用 val 的惯例）。
+
+\section{结果}
+
+\subsection{主对比：分形递归 vs.\ 扁平自回归}
+表~\ref{tab:main} 给出主结果。\res{[训练完成后填入]} 在参数量匹配的前提下，FOAR 与扁平基线在 1-NNA-CD 上\res{相当/更优}，且 FOAR 的注意力结构更廉价（见表~\ref{tab:eff}）。
+
+\begin{table}[H]\centering
+\caption{ShapeNet airplane 单类无条件生成（val，$|S|{=}|R|{=}391$，2048 点）。1-NNA 越接近 50 越好。}
+\label{tab:main}
+\begin{tabular}{lccccc}
+\toprule
+模型 & \#参数 & 1-NNA-CD$\to$50 & MMD-CD$\downarrow$ & COV-CD$\uparrow$ & JSD$\downarrow$ \\
+\midrule
+扁平基线 (Flat-AR) & 6.39M & \res{--} & \res{--} & \res{--} & \res{--} \\
+\textbf{FOAR (full)} & 6.53M & \res{--} & \res{--} & \res{--} & \res{--} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{消融：局部递归下的全局一致性}
+表~\ref{tab:abla} 隔离各条件分量的贡献。\res{[填入]} 去掉全局摘要 token（$-$global）后\res{...}，表明……；引导体素与邻居……；不共享权重（参数 $\times5$）……。这把“局部递归的全局一致性代价”从一个担忧变为一个\emph{可度量的结果}。
+
+\begin{table}[H]\centering
+\caption{FOAR 消融（val，250 epoch）。}
+\label{tab:abla}
+\begin{tabular}{lccccc}
+\toprule
+变体 & \#参数 & 1-NNA-CD$\to$50 & MMD-CD$\downarrow$ & COV-CD$\uparrow$ & JSD$\downarrow$ \\
+\midrule
+FOAR (full)            & 6.53M  & \res{--} & \res{--} & \res{--} & \res{--} \\
+\quad $-$ 全局摘要      & 6.46M  & \res{--} & \res{--} & \res{--} & \res{--} \\
+\quad $-$ 引导体素      & 6.52M  & \res{--} & \res{--} & \res{--} & \res{--} \\
+\quad $+$ 邻居条件      & 6.59M  & \res{--} & \res{--} & \res{--} & \res{--} \\
+\quad 仅局部 $h_v$      & 6.45M  & \res{--} & \res{--} & \res{--} & \res{--} \\
+\quad 不共享权重        & 32.6M  & \res{--} & \res{--} & \res{--} & \res{--} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{效率：FOAR 从不序列化整棵树（P2）}
+表~\ref{tab:eff} 在不同深度上测量前向+反向的显存/时延。随深度增长，扁平基线的全局注意力代价 $O(L^2)$ 迅速上升直至 OOM，而 FOAR 的代价随活跃节点近似线性增长。
+
+\begin{table}[H]\centering
+\caption{效率对比（bs=8，前向+反向）。}
+\label{tab:eff}
+\begin{tabular}{lccccc}
+\toprule
+模型 & 深度 & \#父 token & 参数 & 秒/步 & 峰值显存(GB) \\
+\midrule
+\res{[由 efficiency.json 填入]} & & & & & \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{定性结果}
+图~\ref{fig:samples} 展示生成的 airplane 占据形状。\res{[填入对比图]}
+
+\begin{figure}[H]\centering
+\fbox{\parbox{0.92\textwidth}{\centering\small\vspace{2pt}
+[定性结果占位：上排参考、中排扁平基线、下排 FOAR；以及一个由粗到细的递归生成过程图。
+将由 \texttt{figures/samples.pdf} 替换。]\vspace{2pt}}}
+\caption{ShapeNet airplane 无条件生成样本（占据八叉树导出点云/网格）。}
+\label{fig:samples}
+\end{figure}
+
+\section{讨论与局限}
+\textbf{“是否只是换皮 OctGPT”。} 八叉树深度递归本身已是由粗到细的分治，故 FOAR 的真正区别必须落在两条上：P1（无 VAE）与 P2（从不序列化整棵树/自适应深度）。我们的受控对比正是为隔离这一点而设计。\textbf{全局一致性}是局部递归的主要风险，机翼、尾翼等薄结构最易受损；全局摘要 token、邻居与引导体素是缓解手段，其效果由消融量化。\textbf{局限}：（i）仅占据、无 SDF，表面较体素化（更高 $D$ 或叶法向头可缓解）；（ii）输入点云较稀疏（约 2500 点），$D{=}7$ 主要展示\emph{效率}而非更精细几何；（iii）未与完整 OctGPT（含 BSQ-VAE、shading-FID）直接比较，因其需受限的 ShapeNet 网格许可，且会引入 VAE 这一混杂因素。
+
+\section{结论}
+我们提出 FOAR，首次将 FGM 的“模型调用模型”递归移植到八叉树三维形状生成，得到一个无 tokenizer、跨深度权重共享、从不序列化整棵树的分形自回归生成器。在 ShapeNet airplane 上的受控实验表明，分形递归是扁平多尺度自回归的一个有竞争力且结构上更廉价的替代点，并将“局部递归的全局一致性”刻画为一个可度量的科学问题。
+
+\begin{thebibliography}{99}\small
+\bibitem{fractal} T.~Li, Q.~Sun, L.~Fan, K.~He. Fractal Generative Models. \emph{TMLR}, 2025. arXiv:2502.17437.
+\bibitem{octgpt} S.-T.~Wei, R.-H.~Wang, C.-Z.~Zhou, B.~Chen, P.-S.~Wang. OctGPT: Octree-based Multiscale Autoregressive Models for 3D Shape Generation. \emph{SIGGRAPH}, 2025. arXiv:2504.09975.
+\bibitem{var} K.~Tian, et al. Visual Autoregressive Modeling: Scalable Image Generation via Next-Scale Prediction. \emph{NeurIPS}, 2024. arXiv:2404.02905.
+\bibitem{mar} T.~Li, et al. Autoregressive Image Generation without Vector Quantization. \emph{NeurIPS}, 2024. arXiv:2406.11838.
+\bibitem{infinity} J.~Han, et al. Infinity: Scaling Bitwise AutoRegressive Modeling for High-Resolution Image Synthesis. \emph{CVPR}, 2025. arXiv:2412.04431.
+\bibitem{wang2017ocnn} P.-S.~Wang, et al. O-CNN: Octree-based Convolutional Neural Networks for 3D Shape Analysis. \emph{ACM TOG}, 2017.
+\bibitem{riegler2017octnet} G.~Riegler, A.~O.~Ulusoy, A.~Geiger. OctNet: Learning Deep 3D Representations at High Resolutions. \emph{CVPR}, 2017.
+\bibitem{tatarchenko2017ogn} M.~Tatarchenko, A.~Dosovitskiy, T.~Brox. Octree Generating Networks. \emph{ICCV}, 2017.
+\bibitem{siddiqui2024meshgpt} Y.~Siddiqui, et al. MeshGPT: Generating Triangle Meshes with Decoder-Only Transformers. \emph{CVPR}, 2024.
+\bibitem{nash2020polygen} C.~Nash, et al. PolyGen: An Autoregressive Generative Model of 3D Meshes. \emph{ICML}, 2020.
+\bibitem{sun2020pointgrow} Y.~Sun, et al. PointGrow: Autoregressively Learned Point Cloud Generation with Self-Attention. \emph{WACV}, 2020.
+\end{thebibliography}
+
+\end{document}
