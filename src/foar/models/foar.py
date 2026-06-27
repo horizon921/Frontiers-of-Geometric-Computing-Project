@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import torch
 import torch.nn as nn
+import torch.utils.checkpoint
 
 from .. import octree_utils as ou
 from .blocks import TransformerBlock, posenc_3d, octant_offsets
@@ -35,12 +36,14 @@ class FOARNode(nn.Module):
     """Shared per-node sub-generator: (M parents) -> 8-octant occupancy + contexts."""
 
     def __init__(self, dim, layers, heads, mlp_ratio=4.0, dropout=0.0,
-                 use_global=True, use_guiding=True, use_neighbors=False):
+                 use_global=True, use_guiding=True, use_neighbors=False,
+                 use_checkpoint=False):
         super().__init__()
         self.dim = dim
         self.use_global = use_global
         self.use_guiding = use_guiding
         self.use_neighbors = use_neighbors
+        self.use_checkpoint = use_checkpoint
         self.h_proj = nn.Linear(dim, dim)        # parent context -> cond token
         if use_global:
             self.g_proj = nn.Linear(dim, dim)
@@ -77,7 +80,10 @@ class FOARNode(nn.Module):
         x = torch.cat(conds + [tok], dim=1)  # (M, n_cond+8, dim)
         n_cond = len(conds)
         for blk in self.blocks:
-            x = blk(x)
+            if self.use_checkpoint and self.training:
+                x = torch.utils.checkpoint.checkpoint(blk, x, use_reentrant=False)
+            else:
+                x = blk(x)
         x = self.norm(x)
         z = x[:, n_cond:, :]               # (M,8,dim)
         occ_logits = self.occ_head(z)      # (M,8,2)
@@ -89,7 +95,7 @@ class FOAR(nn.Module):
     def __init__(self, dim=256, layers=4, heads=8, base_depth=1, depth=6,
                  mlp_ratio=4.0, dropout=0.0, share_weights=True,
                  use_global=True, use_guiding=True, use_neighbors=False,
-                 flip_prob=0.0, **_):
+                 flip_prob=0.0, use_checkpoint=False, **_):
         super().__init__()
         self.dim = dim
         self.base_depth = base_depth
@@ -106,7 +112,7 @@ class FOAR(nn.Module):
         n_nodes = 1 if share_weights else (depth - base_depth)
         self.nodes = nn.ModuleList([
             FOARNode(dim, layers, heads, mlp_ratio, dropout, use_global, use_guiding,
-                     use_neighbors)
+                     use_neighbors, use_checkpoint)
             for _ in range(n_nodes)])
         self.apply(_init)
 

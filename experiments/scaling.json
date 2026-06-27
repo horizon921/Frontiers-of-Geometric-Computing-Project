@@ -1,0 +1,71 @@
+[
+  {
+    "depth": 7,
+    "bs": 8,
+    "L_tokens": 17463,
+    "flat": {
+      "ok": true,
+      "peak_GB": 7.84,
+      "sec_per_step": 0.3157
+    },
+    "foar": {
+      "ok": true,
+      "peak_GB": 4.17,
+      "sec_per_step": 0.4663
+    }
+  },
+  {
+    "depth": 7,
+    "bs": 16,
+    "L_tokens": 35607,
+    "flat": {
+      "ok": false,
+      "error": "OOM"
+    },
+    "foar": {
+      "ok": true,
+      "peak_GB": 8.39,
+      "sec_per_step": 0.8408
+    }
+  },
+  {
+    "depth": 7,
+    "bs": 32,
+    "L_tokens": 73207,
+    "flat": {
+      "ok": false,
+      "error": "OOM"
+    },
+    "foar": {
+      "ok": true,
+      "peak_GB": 17.06,
+      "sec_per_step": 1.6582
+    }
+  },
+  {
+    "depth": 7,
+    "bs": 48,
+    "L_tokens": 108972,
+    "flat": {
+      "ok": false,
+      "error": "OOM"
+    },
+    "foar": {
+      "ok": false,
+      "error": "CUDA error: invalid configuration argument\nCUDA kernel error"
+    }
+  },
+  {
+    "depth": 7,
+    "bs": 64,
+    "L_tokens": 146986,
+    "flat": {
+      "ok": false,
+      "error": "OOM"
+    },
+    "foar": {
+      "ok": false,
+      "error": "CUDA error: invalid configuration argument\nCUDA kernel error"
+    }
+  }
+]

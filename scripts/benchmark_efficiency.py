@@ -76,7 +76,7 @@ def main():
         for name, Model, kw in [
             ("flat", FlatAR, common),
             ("foar", FOAR, dict(common, share_weights=True, use_global=True,
-                                use_guiding=True)),
+                                use_guiding=True, use_checkpoint=True)),
         ]:
             try:
                 p, dt, peak = bench_one(Model, kw, octree, device)
