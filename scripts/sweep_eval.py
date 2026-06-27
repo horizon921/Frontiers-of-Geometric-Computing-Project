@@ -35,7 +35,8 @@ def main():
     ap.add_argument("--ckpt", required=True)
     ap.add_argument("--ref", default="data/cache/ref_d6_val.npz")
     ap.add_argument("--n", type=int, default=391)
-    ap.add_argument("--temps", type=float, nargs="*", default=[0.6, 0.75, 0.9, 1.0])
+    ap.add_argument("--temps", type=float, nargs="*",
+                    default=[0.4, 0.55, 0.7, 0.85, 1.0])
     ap.add_argument("--name", default=None)
     args = ap.parse_args()
     device = "cuda"
