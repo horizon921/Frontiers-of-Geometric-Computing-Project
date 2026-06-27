@@ -1,0 +1,15 @@
+external/
+data/
+experiments/*/checkpoints/
+experiments/*/logs/
+*.pth
+*.ckpt
+*.npz
+*.npy
+__pycache__/
+*.pyc
+.venv/
+wandb/
+*.ply
+*.obj
+*.off

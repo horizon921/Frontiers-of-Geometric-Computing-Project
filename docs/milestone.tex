@@ -1,0 +1,138 @@
+\documentclass[12pt,letterpaper]{article}
+\usepackage[UTF8]{ctex}
+\usepackage{fullpage}
+\usepackage[top=2cm, bottom=4.5cm, left=2.5cm, right=2.5cm]{geometry}
+\usepackage{amsmath,amsthm,amsfonts,amssymb,amscd}
+\usepackage{lastpage}
+\usepackage{enumerate}
+\usepackage{fancyhdr}
+\usepackage{mathrsfs}
+\usepackage{xcolor}
+\usepackage{graphicx}
+\usepackage{listings}
+\usepackage{hyperref}
+\usepackage{float}
+\usepackage{pifont}
+\hypersetup{hidelinks}
+
+
+
+\title{
+    \resizebox{\textwidth}{!}{\textbf{Milestone Report: 3D 分形自回归模型}}
+}
+
+
+\author{
+    小组成员：黄闰中 \quad 王宇泽 \quad 郁凯文
+}
+
+\date{}
+
+
+\begin{document}
+\maketitle
+
+\section{选题背景}
+
+在三维几何生成任务中，如何高效且保持空间邻近性地对高维结构进行自回归建模是一个核心瓶颈。不同于天然具有一维顺序的文本，三维数据（如点云、体素或网格）若被直接展平成长序列，不仅会割裂其固有的空间邻接关系，还会引入随分辨率呈立方级增长的计算和存储开销（即 $O(N^3)$ 复杂度）。因此，寻找一种既能精炼保留三维拓扑、又契合逐步预测逻辑的结构表示，是三维自回归生成的研究重点。
+
+已有三维自回归生成工作从不同表示出发验证了这一方向的可行性。PointGrow \cite{sun2020pointgrow} 将点云看作逐点生成的序列，并用 self-attention 建模点之间的依赖；PolyGen \cite{nash2020polygen} 和 MeshGPT \cite{siddiqui2024meshgpt} 则分别以网格顶点、面片或学习到的几何 token 作为生成对象，说明 Transformer 式自回归模型可以用于三维资产生成。这些方法的共同问题是：三维数据一旦被序列化，序列顺序的设计会强烈影响空间关系的保留程度，长序列也会带来较大的训练与采样成本。
+
+另一方面，八叉树是三维几何处理中常用的层级稀疏表示。OctNet \cite{riegler2017octnet} 和 Octree Generating Networks \cite{tatarchenko2017ogn} 表明，八叉树可以把计算和存储集中在几何表面附近，从而避免规则体素网格的立方复杂度。OctGPT \cite{wei2025octgpt} 进一步将八叉树序列化后用于多尺度三维自回归生成，说明这种表示既能保留空间层级，又能与序列模型结合。
+
+Kaiming He 等人提出的 Fractal Generative Model \cite{li2025fractal} 为本项目提供了另一条思路。该方法将生成模型本身看作可以递归调用的基本模块，通过“生成模型调用生成模型”的方式，将复杂高维数据分解为多层级、局部化的生成过程。在二维图像中，模型可以先生成较大的图像块，再递归生成更小的图像块，最后补充像素级细节。三维形状同样具有从整体轮廓到局部部件、再到表面细节的层级结构。因此，本项目希望结合 Fractal Generative Model 的递归自回归思想与 OctGPT 的八叉树表示，探索一种从粗到细生成三维形状的分形自回归框架。
+
+\section{核心方法}
+
+本项目的核心想法是将 Fractal Generative Model 中的递归生成思想迁移到三维八叉树结构中。在二维图像生成中，模型可以通过递归方式生成不同尺度的图像块；而在三维形状生成中，八叉树本身就具有由粗到细的空间划分特征，因此可以自然地作为分形生成过程的结构载体。具体来说，模型从粗层级节点出发，在每个节点处预测其八个子节点的占据状态或分裂状态，并将需要继续细分的子节点递归送入下一层生成模块，直到达到预设的最大深度。
+
+设八叉树中的某个节点为 $v$，其八个子节点的状态表示为
+\[
+\mathbf{s}_v=(s_{v,1},s_{v,2},\ldots,s_{v,8}), \quad s_{v,i}\in\{0,1\}.
+\]
+其中 $s_{v,i}=1$ 表示对应子区域被占据或需要继续细分，$s_{v,i}=0$ 表示该子区域为空。模型在节点上下文 $\mathbf{h}_v$ 的条件下预测这些子节点状态：
+\[
+p_\theta(\mathbf{s}_v \mid \mathbf{h}_v)
+=
+\prod_{i=1}^{8}
+p_\theta(s_{v,i}\mid s_{v,<i},\mathbf{h}_v).
+\]
+
+这里的 $\mathbf{h}_v$ 可以包含父节点特征、当前节点的三维位置、所在深度以及类别条件等信息。八个子节点内部可以采用固定顺序，例如 Morton/Z-order 顺序，以便在短序列中尽量保留局部空间邻接关系。通过这种方式，原本复杂的三维形状生成问题被分解为多个局部的、长度较短的自回归预测问题。
+
+从整体上看，三维形状的八叉树生成过程可以写为
+\[
+p_\theta(\mathcal{T})
+=
+\prod_{d=0}^{D-1}
+\prod_{v\in \mathcal{V}_d}
+p_\theta(\mathbf{s}_v \mid \mathbf{h}_v),
+\]
+其中 $\mathcal{T}$ 表示完整八叉树结构，$D$ 表示最大深度，$\mathcal{V}_d$ 表示第 $d$ 层的节点集合。该公式体现了从粗到细的生成过程：浅层节点控制整体形状轮廓，深层节点补充局部几何细节。
+
+在初步实现中，我们计划先把每个节点的八个子节点占据模式作为主要预测目标，完成一个可训练、可递归采样的基础版本。若基础版本能够生成合理的粗几何结构，后续再参考 OctGPT 中多尺度 binary token 的设计，在叶节点或较深层节点上加入更细粒度的局部几何 token，例如局部 occupancy pattern、SDF 符号或量化后的表面细节表示。这样既保留 Fractal Generative Model 的递归调用思想，也能利用八叉树对三维空间的层级组织能力。
+
+\section{实验设想与评价方式}
+
+阶段性目标是先验证该框架在简单三维类别上的可行性。根据课程题目建议，我们计划优先选择 ShapeNet 中的 airplane 类作为单类别无条件生成任务。该类别形状结构相对清晰，便于观察由粗到细生成时机翼、机身和尾翼等主要结构是否能够形成。
+
+实验流程上，我们会先将三维模型归一化到统一空间范围内，采样点云或体素占据结果，再构建固定最大深度的八叉树，并提取每个节点的局部占据监督。训练完成后，从根节点开始递归采样生成八叉树，并将其转换为体素、点云或网格进行可视化。评价方式以定性可视化为主，重点观察整体结构是否成立；若时间允许，将进一步使用 Chamfer Distance、MMD、Coverage 等指标进行定量比较。
+
+\section{当前进展与后续计划}
+
+目前我们已经完成了选题理解、相关论文调研和技术路线设计，明确了以八叉树作为三维形状表示、以节点级局部自回归预测作为基本生成单元的方案。接下来将优先完成 ShapeNet airplane 数据预处理和八叉树构建，然后实现基础的节点级生成模块与递归采样流程，最后整理可视化结果和最终报告。
+
+\section{小结}
+
+本项目关注 Fractal Generative Model 中递归生成思想在三维形状生成任务中的扩展可能。八叉树提供了天然的三维空间层级结构，使模型能够从整体轮廓逐步生成局部细节。下一阶段我们将围绕数据预处理、八叉树构建、节点级自回归模型和递归采样流程展开实现，并在 ShapeNet airplane 类上进行初步可行性验证。
+
+
+
+\begin{thebibliography}{99}
+
+\bibitem{li2025fractal}
+Tianhong Li, Qinyi Sun, Lijie Fan, and Kaiming He.
+\newblock Fractal Generative Models.
+\newblock Transactions on Machine Learning Research, 2025.
+\newblock \url{https://github.com/LTH14/fractalgen.git}
+
+
+\bibitem{wei2025octgpt}
+Si-Tong Wei, Rui-Huan Wang, Chuan-Zhi Zhou, Baoquan Chen, and Peng-Shuai Wang.
+\newblock OctGPT: Octree-based Multiscale Autoregressive Models for 3D Shape Generation.
+\newblock ACM Transactions on Graphics, 2025.
+\newblock \url{https://github.com/octree-nn/octgpt.git}
+
+\bibitem{sun2020pointgrow}
+Yongbin Sun, Yue Wang, Ziwei Liu, Joshua E. Siegel, and Sanjay E. Sarma.
+\newblock PointGrow: Autoregressively Learned Point Cloud Generation with Self-Attention.
+\newblock IEEE Winter Conference on Applications of Computer Vision, 2020.
+\newblock \url{https://arxiv.org/abs/1810.05591}
+
+\bibitem{nash2020polygen}
+Charlie Nash, Yaroslav Ganin, S. M. Ali Eslami, and Peter W. Battaglia.
+\newblock PolyGen: An Autoregressive Generative Model of 3D Meshes.
+\newblock International Conference on Machine Learning, 2020.
+\newblock \url{https://arxiv.org/abs/2002.10880}
+
+\bibitem{siddiqui2024meshgpt}
+Yawar Siddiqui, Antonio Alliegro, Alexey Artemov, Tatiana Tommasi, Daniele Sirigatti, Vladislav Rosov, Angela Dai, and Matthias Niessner.
+\newblock MeshGPT: Generating Triangle Meshes with Decoder-Only Transformers.
+\newblock IEEE/CVF Conference on Computer Vision and Pattern Recognition, 2024.
+\newblock \url{https://arxiv.org/abs/2311.15475}
+
+\bibitem{riegler2017octnet}
+Gernot Riegler, Ali Osman Ulusoy, and Andreas Geiger.
+\newblock OctNet: Learning Deep 3D Representations at High Resolutions.
+\newblock IEEE/CVF Conference on Computer Vision and Pattern Recognition, 2017.
+\newblock \url{https://arxiv.org/abs/1611.05009}
+
+\bibitem{tatarchenko2017ogn}
+Maxim Tatarchenko, Alexey Dosovitskiy, and Thomas Brox.
+\newblock Octree Generating Networks: Efficient Convolutional Architectures for High-resolution 3D Outputs.
+\newblock IEEE International Conference on Computer Vision, 2017.
+\newblock \url{https://arxiv.org/abs/1703.09438}
+
+\end{thebibliography}
+
+\end{document}
