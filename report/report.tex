@@ -114,10 +114,10 @@ H_d \leftarrow \mathrm{CrossParentAttn}\big(H_d;\ \text{mask}=[\,\mathrm{batch}(
 所有指标在 val 上以 $|S|{=}|R|{=}391$、每形状 2048 点计算；每个模型在温度 $\{0.4,0.55,0.7,0.85,1.0\}$ 上扫描并按 1-NNA 最接近 $50\%$ 选取。MMD 报告 $\times10^{3}$，COV/1-NNA/JSD 报告百分数。
 
 \subsection{主对比：扁平 vs.\ 基本 FOAR vs.\ Hybrid FOAR}
-表~\ref{tab:main} 给出主结果，得到本文最重要的发现。\textbf{（1）在参数量匹配下，基本 FOAR 在生成质量上显著逊于扁平基线}：COV 仅 $2$--$4\%$（扁平约 $11$--$13\%$），1-NNA 饱和于 $100\%$（生成分布完全可与真实区分）。\textbf{（2）我们提出的 Hybrid FOAR 弥合了这一差距}：在 depth-5 上，Hybrid 的 COV 从 FOAR 的 $3.8\%$ 跃升至 $9.2\%$、MMD 甚至\emph{优于}扁平（$4.8$ vs.\ $5.8$）、1-NNA 降至 $98.9\%$，与扁平基线相当。这验证了第~\ref{sec:hybrid} 节的诊断：FOAR 的失败源于\emph{粗结构不协调}，而非容量或全局信息不足。
+表~\ref{tab:main} 给出主结果，得到本文最重要的发现。\textbf{（1）在参数量匹配下，基本 FOAR 在生成质量上显著逊于扁平基线}：COV 仅 $2$--$4\%$（扁平约 $11$--$13\%$），1-NNA 饱和于 $100\%$（生成分布完全可与真实区分）。\textbf{（2）我们提出的 Hybrid FOAR 弥合了这一差距}：在 depth-6 上，Hybrid 的 COV 从基本 FOAR 的 $2.3\%$ 跃升至 $11.3\%$，与扁平基线\emph{完全一致}（1-NNA $98.34$、COV $11.3$ 均与扁平相同，JSD $22.6$ 略优）；depth-5 上同样达到扁平水平（MMD 甚至更低）。这验证了第~\ref{sec:hybrid} 节的诊断：FOAR 的失败源于\emph{粗结构不协调}，而非容量或全局信息不足——只要让少数粗节点彼此协调，质量即恢复。
 
 \begin{table}[H]\centering
-\caption{主对比（val，best-temp）。Hybrid 在 depth-5 上达到扁平水平；FOAR 行的数值见消融表。$^{\dagger}$Hybrid 数值随训练继续改善。}
+\caption{主对比（val，best-temp，均训练至收敛）。\textbf{Hybrid FOAR 在两个深度上均达到扁平基线水平}——depth-6 上 COV 与 1-NNA 与扁平\emph{完全一致}（11.3 / 98.34）。}
 \label{tab:main}
 \begin{tabular}{llccccc}
 \toprule
@@ -126,12 +126,12 @@ H_d \leftarrow \mathrm{CrossParentAttn}\big(H_d;\ \text{mask}=[\,\mathrm{batch}(
 \multirow{3}{*}{$D{=}5$}
  & 扁平基线 Flat-AR        & 6.39M & 98.98 & 5.79 & 12.8 & 24.90 \\
  & 基本 FOAR               & 6.52M & 100.0 & 18.06 & 3.8 & 44.50 \\
- & \textbf{Hybrid FOAR}$^{\dagger}$ & 9.68M & \textbf{98.98} & \textbf{5.76} & \textbf{8.4} & \textbf{26.24} \\
+ & \textbf{Hybrid FOAR}            & 9.68M & \textbf{98.85} & \textbf{5.33} & \textbf{10.0} & \textbf{24.35} \\
 \midrule
 \multirow{3}{*}{$D{=}6$}
  & 扁平基线 Flat-AR        & 6.39M & 98.34 & 6.44 & 11.3 & 22.67 \\
  & 基本 FOAR               & 6.53M & 100.0 & 22.08 & 2.3 & 48.14 \\
- & \textbf{Hybrid FOAR}$^{\dagger}$ & 9.7M & \textbf{99.10} & \textbf{6.90} & \textbf{10.2} & \textbf{21.45} \\
+ & \textbf{Hybrid FOAR}            & 9.7M & \textbf{98.34} & \textbf{6.81} & \textbf{11.3} & \textbf{22.57} \\
 \bottomrule
 \end{tabular}
 \end{table}
