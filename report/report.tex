@@ -89,11 +89,8 @@ h_{v\to i} = z_i(v).
 
 \begin{figure}[H]
 \centering
-\fbox{\parbox{0.92\textwidth}{\centering\small\vspace{2pt}
-[架构示意图占位：左为扁平基线（单一 Transformer + 全局跨尺度注意力）；
-右为 FOAR（共享 \textsc{FOARNode} 逐节点展开 8 子，父$\to$子隐状态传递，深度优先递归）。
-将由 \texttt{figures/arch.pdf} 替换。]\vspace{2pt}}}
-\caption{扁平多尺度自回归基线（左）与 FOAR（右）。两者预测任务完全相同（逐父节点 8 位占据），唯一区别为注意力作用域：全局 vs.\ 递归的父$\to$子上下文传递。}
+\includegraphics[width=\textwidth]{figures/arch.png}
+\caption{扁平多尺度自回归基线（左）与 FOAR（右）。两者预测任务完全相同（逐父节点 8 位占据），唯一区别为注意力作用域：全局（$O(L^2)$）vs.\ 递归的父$\to$子上下文传递（每次 $O(8^2)$，深度优先且从不展开空子树）。}
 \label{fig:arch}
 \end{figure}
 

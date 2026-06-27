@@ -11,6 +11,6 @@ use_guiding: true
 use_neighbors: true
 flip_prob: 0.05
 lr: 3.0e-4
-epochs: 250
+epochs: 150
 batch_size: 16
 augment: true
