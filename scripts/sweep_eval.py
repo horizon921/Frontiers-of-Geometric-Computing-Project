@@ -33,7 +33,8 @@ def gen_samples(model, cfg, n, temperature, device, bs=32):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--ckpt", required=True)
-    ap.add_argument("--ref", default="data/cache/ref_d6_val.npz")
+    ap.add_argument("--ref", default=None,
+                    help="defaults to data/cache/ref_d{depth}_val.npz from the ckpt")
     ap.add_argument("--n", type=int, default=391)
     ap.add_argument("--temps", type=float, nargs="*",
                     default=[0.4, 0.55, 0.7, 0.85, 1.0])
@@ -48,7 +49,9 @@ def main():
     model.eval()
     run_dir = os.path.dirname(args.ckpt)
     name = args.name or os.path.basename(run_dir)
-    ref = np.load(args.ref)["ref"].astype(np.float32)
+    ref_path = args.ref or f"data/cache/ref_d{cfg.depth}_val.npz"
+    ref = np.load(ref_path)["ref"].astype(np.float32)
+    print(f"eval {name} (depth {cfg.depth}) vs {ref_path}")
 
     results = []
     best = None
