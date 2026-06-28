@@ -208,6 +208,25 @@ def octree_to_voxel_grid(octree: Octree, depth: int, batch_idx: int = 0) -> np.n
     return vox[batch_idx, ..., 0].cpu().numpy()
 
 
+def octree_to_smooth_mesh(octree: Octree, depth: int, signal, batch_idx: int = 0,
+                          poisson_depth: int = 8):
+    """Screened-Poisson mesh from predicted per-leaf oriented points (verts in
+    [-1,1]). Requires open3d (set LD_LIBRARY_PATH to a libGL dir if headless)."""
+    import open3d as o3d
+
+    pos, nrm = leaves_to_oriented_points(octree, depth, signal, batch_idx)
+    if len(pos) < 8:
+        return np.zeros((0, 3)), np.zeros((0, 3), int)
+    pcd = o3d.geometry.PointCloud()
+    pcd.points = o3d.utility.Vector3dVector(pos.astype(np.float64))
+    pcd.normals = o3d.utility.Vector3dVector(nrm.astype(np.float64))
+    mesh, dens = o3d.geometry.TriangleMesh.create_from_point_cloud_poisson(
+        pcd, depth=poisson_depth, scale=1.1)
+    dens = np.asarray(dens)
+    mesh.remove_vertices_by_mask(dens < np.quantile(dens, 0.03))
+    return np.asarray(mesh.vertices), np.asarray(mesh.triangles)
+
+
 def octree_to_mesh(octree: Octree, depth: int, batch_idx: int = 0):
     """Marching-cubes mesh (verts, faces) from the occupancy grid; verts in [-1,1]."""
     from skimage import measure
