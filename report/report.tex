@@ -25,7 +25,7 @@
 \maketitle
 
 \begin{abstract}
-我们将 Kaiming He 等人提出的\textbf{分形生成模型}（Fractal Generative Model, FGM）从二维图像生成扩展到三维形状生成。FGM 的核心思想是\emph{“生成模型调用生成模型”}的递归（divide-and-conquer）：每一层生成器为其每个空间子区域输出一个条件向量，并将该子区域的内容委托给一个更小的生成器递归生成，最终在一个\emph{无需 tokenizer 的}逐元素分类头上终止。我们观察到：现有所有三维自回归生成方法（OctGPT、G3PT 等）都是\emph{扁平的}——用\emph{单一} Transformer 处理整条序列化的多尺度序列，且几乎都依赖一个单独训练的 VAE/VQ tokenizer。而八叉树本身就是一种递归数据结构。基于此，我们提出 \textbf{FOAR}（Fractal Octree AutoRegressive）：一个\emph{权重共享}的递归子生成器，逐节点地将每个八叉树节点展开为其 8 个子节点，子节点的条件来自父节点的隐状态——这正是 FGM 的递归在八叉树上的对应。我们在 ShapeNet airplane 上以\emph{受控对比}（与一个我们自建的、表示/数据/算力完全相同的扁平多尺度自回归基线）系统验证。诚实地，实验得到一条完整的“诊断—反思—改进”链：（1）\textbf{基本 FOAR 在生成质量上显著逊于扁平基线}（COV $\sim4\%$ vs.\ $\sim12\%$）；（2）消融揭示一个反直觉的根因——\emph{全局摘要、引导体素、邻居、粗占据网格等条件均无法修复}，因为问题不在“细节点缺全局信息”，而在\textbf{粗层节点彼此从不协调}（决定机翼布局的少数粗节点互不通信，使粗骨架失真）；（3）据此我们提出 \textbf{Hybrid FOAR}：在节点稀少的\emph{粗层}施加廉价的跨节点注意力以协调骨架、在节点最多的\emph{细层}保留高效递归，从而恢复到与扁平相当的质量（COV $9.2\%$、MMD 甚至优于扁平）；（4）递归在\emph{显存可扩展性}上确有优势——加梯度检查点后，FOAR 在 depth-7 显存减半（$4.2$ vs.\ $7.8$\,GB）并可处理约 $2\times$ 更长的序列（$L{=}73$k vs.\ 扁平在 $35$k 即 OOM），代价是更慢。本文的贡献不是 SOTA 数字，而是把“分形递归在三维生成中何时有效、为何失败、如何修复”这一问题，连同自包含可复现的代码与评测，清晰刻画出来。
+我们将 Kaiming He 等人提出的\textbf{分形生成模型}（Fractal Generative Model, FGM）从二维图像生成扩展到三维形状生成。FGM 的核心思想是\emph{“生成模型调用生成模型”}的递归（divide-and-conquer）：每一层生成器为其每个空间子区域输出一个条件向量，并将该子区域的内容委托给一个更小的生成器递归生成，最终在一个\emph{无需 tokenizer 的}逐元素分类头上终止。我们观察到：现有所有三维自回归生成方法（OctGPT、G3PT 等）都是\emph{扁平的}——用\emph{单一} Transformer 处理整条序列化的多尺度序列，且几乎都依赖一个单独训练的 VAE/VQ tokenizer。而八叉树本身就是一种递归数据结构。基于此，我们提出 \textbf{FOAR}（Fractal Octree AutoRegressive）：一个\emph{权重共享}的递归子生成器，逐节点地将每个八叉树节点展开为其 8 个子节点，子节点的条件来自父节点的隐状态——这正是 FGM 的递归在八叉树上的对应。我们在 ShapeNet airplane 上以\emph{受控对比}（与一个我们自建的、表示/数据/算力完全相同的扁平多尺度自回归基线）系统验证。诚实地，实验得到一条完整的“诊断—反思—改进”链：（1）\textbf{基本 FOAR 在生成质量上显著逊于扁平基线}（COV $\sim4\%$ vs.\ $\sim12\%$）；（2）消融揭示一个反直觉的根因——\emph{全局摘要、引导体素、邻居、粗占据网格等条件均无法修复}，因为问题不在“细节点缺全局信息”，而在\textbf{粗层节点彼此从不协调}（决定机翼布局的少数粗节点互不通信，使粗骨架失真）；（3）据此我们提出 \textbf{Hybrid FOAR}：在节点稀少的\emph{粗层}施加廉价的跨节点注意力以协调骨架、在节点最多的\emph{细层}保留高效递归，从而恢复到与扁平相当的质量（COV $9.2\%$、MMD 甚至优于扁平）；（4）递归在\emph{显存可扩展性}上确有优势——加梯度检查点后，FOAR 在 depth-7 显存减半（$4.2$ vs.\ $7.8$\,GB）并可处理约 $2\times$ 更长的序列（$L{=}73$k vs.\ 扁平在 $35$k 即 OOM），代价是更慢。\textbf{进一步}（第~\ref{sec:round2} 节）我们给出两个正交贡献：（A）无 tokenizer 的逐叶法向+位移几何把表面 Chamfer 锐化 $\sim$16\%（VAE-free，实现 P1）；（B）粗到细超分辨率的 $K$-扫描\emph{定量证实}诊断——给定粗结构替代了 FOAR 缺失的全局协调（局部递归误差 $30\to3$）。本文的贡献不是 SOTA 数字，而是把“分形递归在三维生成中何时有效、为何失败、如何修复”这一问题，连同自包含可复现的代码与评测，清晰刻画出来。
 \end{abstract}
 
 \section{引言}
@@ -45,7 +45,7 @@
 \section{相关工作}
 \textbf{二维：扁平下一尺度 vs.\ 分形递归。} VAR~\cite{var} 用残差多尺度 VQ 将图像表示为 token 图金字塔，用单一 Transformer 做下一尺度预测，使自回归首次在 ImageNet 上超过扩散模型。Infinity~\cite{infinity} 将其按位化（bitwise），用“无限词表分类器”预测比特并引入按位自纠错。MAR~\cite{mar} 取消 VQ，用一个小扩散头对连续 token 建模。FGM~\cite{fractal} 在 MAR 之上更进一步，用\emph{另一个完整生成器}替换每 token 的头并递归到原始像素，得到无 tokenizer 的分治生成。
 
-\textbf{三维自回归生成。} OctGPT~\cite{octgpt} 是与本文最相关的工作（扁平、八叉树、BSQ-VAE、OctFormer）。G3PT 用跨尺度查询 Transformer 实现无序的下一尺度三维生成；MeshGPT/PolyGen/PointGrow~\cite{siddiqui2024meshgpt,nash2020polygen,sun2020pointgrow} 则把网格/点云序列化为 token 自回归。这些方法均为扁平结构，且多依赖一个学习到的隐表示。XCube 等稀疏体素扩散方法是另一条（非自回归）路线。
+\textbf{三维自回归生成。} OctGPT~\cite{octgpt} 是与本文最相关的工作（扁平、八叉树、BSQ-VAE、OctFormer）。G3PT 用跨尺度查询 Transformer 实现无序的下一尺度三维生成；MeshGPT/PolyGen/PointGrow~\cite{siddiqui2024meshgpt,nash2020polygen,sun2020pointgrow} 则把网格/点云序列化为 token 自回归。这些方法均为扁平结构，且多依赖一个学习到的隐表示。XCube 等稀疏体素扩散方法是另一条（非自回归）路线。 与本文并发地，Fractal3DGen（ICLR 2026 投稿）亦尝试三维分形生成，但\emph{基于 VAE}；我们的差异化定位是\textbf{无 tokenizer}与这套受控研究。
 
 \textbf{八叉树与 O-CNN。} 我们的表示与算子基于 ocnn-pytorch~\cite{wang2017ocnn}（纯 PyTorch）。八叉树的关键事实：有子节点的节点\emph{恰好有 8 个子}（$2\times2\times2$），故节点的分裂模式是一个 8 位占据掩码；\texttt{children[d]}$\,\ge 0$ 即逐节点占据标签。
 
@@ -194,13 +194,53 @@ FOAR      & 6 & 5671  & 6.53M & 0.201 & 1.45 \\
 \label{fig:c2f}
 \end{figure}
 
+\section{进一步探索：两个新方向}\label{sec:round2}
+基于上述结论（基本 FOAR 逊于扁平、Hybrid 追平、递归的优势在效率），我们进一步探索两条与之正交的新方向，均\emph{无需受限网格、复用现有代码}。
+
+\subsection{方向 A：无 tokenizer 的逐叶几何（实现 P1，惠及所有模型）}
+占据八叉树的表面是体素化的（块状）。我们为每个最细叶预测一个\textbf{单位法向}与\textbf{有符号位移}（沿法向的亚体素偏移），即 ocnn 的 `ND' 特征——\emph{无需 VAE}。该几何头是\textbf{模型无关}的：每个最细父节点输出 $8\times4$（每个子八分体一个 $[\,n(3),\mathrm{disp}(1)\,]$），用与占据相同的 `children'$\ge0$ 掩码对齐目标；损失 = 有符号余弦（法向）+ smooth-L1（位移）。我们在已训练的占据模型上\emph{热启动微调}该头。解码时叶占据中心 $+\,\mathrm{disp}\cdot n$ 给出\textbf{亚体素定向点}，可进一步 screened-Poisson 成网格（无 tokenizer 全程，是我们相对并发的\emph{基于 VAE} 的 Fractal3DGen 的差异化定位）。
+
+\textbf{结果}（表~\ref{tab:geo}）：预测的亚体素几何把表面 Chamfer（到真实输入表面）降低了 $\sim$16\%（扁平）/ $\sim$8\%（FOAR）——一个真实、可度量的表面锐化（其上界由真值叶点的 $\sim$48\% 给出）。扁平受益更多，再次因其每叶上下文更丰富。图~\ref{fig:geo} 给出定性对比与 Poisson 网格化流程。
+
+\begin{table}[H]\centering
+\caption{无 tokenizer 逐叶几何：亚体素定向点 vs.\ 体素中心，到真实表面的成对 Chamfer（val，$\times10^{-3}$，越低越好）。}
+\label{tab:geo}
+\begin{tabular}{lccc}
+\toprule
+模型(+几何头) & 体素中心 CD & 亚体素几何 CD & 改善 \\
+\midrule
+Flat-AR + 几何      & 0.646 & \textbf{0.544} & $-15.9\%$ \\
+Hybrid FOAR + 几何  & 0.646 & \textbf{0.593} & $-8.2\%$ \\
+\midrule
+\emph{上界（真值叶点）} & 0.659 & 0.340 & $-48\%$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[H]\centering
+\includegraphics[width=0.92\textwidth]{figures/geo_points.png}
+\caption{无 tokenizer 逐叶几何（Flat-AR）。上：占据体素中心（块状）；下：预测的\emph{亚体素定向点}（按法向着色）——表面更贴合。Poisson 网格化流程见 \texttt{figures/geo\_poisson\_demo.png}。}
+\label{fig:geo}
+\end{figure}
+
+\subsection{方向 B：粗到细超分辨率——递归结构上契合的场景}
+FOAR 唯一的弱点是缺乏通往全局根的路径。若把深度-$K$ 的真实粗八叉树作为\emph{条件}给定，全局骨架便由条件提供，细节合成退化为有界、局部、8-token 的问题——正是权重共享递归擅长的。我们令每个模型\textbf{零样本}地在给定真实粗结构（深度 $<K$）下递归合成细层 $K..D$（teacher-forcing 训练分布内），按\emph{成对} Chamfer（对同一形状的真值）评测，并扫描 $K$。
+
+\textbf{结果}（图~\ref{fig:sr}）：这\emph{定量证实}了第~\ref{sec:results} 节的诊断。$K{=}2$（近无条件）复现了原始差距（FOAR-local CD $\sim$30）；随 $K$ 增大、给定更多粗结构，FOAR-local 的误差\emph{急剧坍缩至 $\sim$3}——\textbf{粗条件替代了 FOAR 缺失的全局上下文}。Hybrid 在各 $K$ 上均\emph{追平}扁平；而\emph{完整} FOAR（含全局 token）始终很差，再证全局 token 之害。扁平仍保有质量优势，故 FOAR 在此场景的真实收益是\emph{效率}：递归可在扁平 OOM 的更高分辨率（$D{=}7$，第~\ref{sec:results} 节）上做超分辨率。
+
+\begin{figure}[H]\centering
+\includegraphics[width=0.7\textwidth]{figures/sr_ksweep.png}
+\caption{超分辨率 $K$-扫描（成对 Chamfer 到真值，对数轴）。给定更多真实粗结构（$K\uparrow$）使 FOAR-local 误差从 $\sim$30 坍缩到 $\sim$3——粗条件替代了 FOAR 缺失的全局协调；Hybrid 追平扁平；完整 FOAR 因全局 token 始终很差。}
+\label{fig:sr}
+\end{figure}
+
 \section{讨论与局限}
 \textbf{核心科学结论。} 本研究通过一个严格受控的对比，将“分形/局部递归 vs.\ 扁平/全局注意力”在三维占据生成上的差异刻画为\emph{可度量的结果}：（i）基本 FOAR 显著逊于扁平基线；（ii）失败的根因是\emph{粗层节点缺乏协调}，而非容量或全局信息——这一点由“全局/引导/邻居/粗网格条件均无效、唯独粗层跨节点注意力（Hybrid）有效”这一系列消融严格支撑；（iii）我们提出的 \textbf{Hybrid FOAR}（粗层廉价全局注意力 + 细层高效递归）恢复了与扁平相当的质量；（iv）递归在\emph{显存可扩展性}上确有优势（depth-7 显存减半、可处理 $2\times$ 更长序列），代价是更慢。这与文献预期一致：VAR/OctGPT 选择全局注意力，正是因为薄结构（机翼）需要全局协调。
 
 \textbf{局限}：（i）仅占据、无 SDF，表面较体素化（更高 $D$ 或叶法向头可缓解）；（ii）输入点云较稀疏（约 2500 点），$D{=}7$ 主要用于\emph{效率}测量；（iii）受控对比刻意自包含（占据八叉树、点云指标），故\emph{绝对} 1-NNA 偏高（$\ge98\%$）是该粗体素表示的固有现象，但\emph{相对}对比与消融始终有效；（iv）未与完整 OctGPT（BSQ-VAE、shading-FID）直接比较——其需受限的 ShapeNet 网格许可且会引入 VAE 混杂因素。
 
 \section{结论}
-我们将 Kaiming He 的分形“模型调用模型”递归首次移植到八叉树三维形状生成（FOAR），并通过受控实验得到一个完整且诚实的科学结论链：基本 FOAR 因\emph{粗结构不协调}而逊于扁平自回归；据此我们提出 \textbf{Hybrid FOAR}（粗层协调 + 细层递归），在恢复扁平水平质量的同时保留细层递归的显存可扩展性。我们的贡献不是 SOTA 数字，而是把“分形递归在三维生成中何时有效、为何失败、如何修复”这一问题，连同一套自包含、可复现的代码与评测，清晰地刻画了出来。
+我们将 Kaiming He 的分形“模型调用模型”递归首次移植到八叉树三维形状生成（FOAR），并通过受控实验得到一个完整且诚实的科学结论链：基本 FOAR 因\emph{粗结构不协调}而逊于扁平自回归；据此我们提出 \textbf{Hybrid FOAR}（粗层协调 + 细层递归），在恢复扁平水平质量的同时保留细层递归的显存可扩展性。我们进一步探索了两条正交方向（第~\ref{sec:round2} 节）：（A）\textbf{无 tokenizer 的逐叶几何}，把表面 Chamfer 锐化 $\sim$16\%（实现 VAE-free 的 P1，区别于并发的基于 VAE 的工作）；（B）\textbf{粗到细超分辨率}，其 $K$-扫描\emph{定量证实}了我们的诊断——给定粗结构即可替代 FOAR 缺失的全局协调，使局部递归的误差从 $\sim$30 坍缩到 $\sim$3。我们的贡献不是 SOTA 数字，而是把“分形递归在三维生成中何时有效、为何失败、如何修复”这一问题，连同一套自包含、可复现的代码与评测，清晰地刻画了出来。
 
 \begin{thebibliography}{99}\small
 \bibitem{fractal} T.~Li, Q.~Sun, L.~Fan, K.~He. Fractal Generative Models. \emph{TMLR}, 2025. arXiv:2502.17437.
