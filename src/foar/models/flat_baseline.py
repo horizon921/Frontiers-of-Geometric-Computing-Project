@@ -113,15 +113,20 @@ class FlatAR(nn.Module):
         device = real_octree.device
         octree = ou.new_gen_octree(self.depth, self.base_depth, real_octree.batch_size, device)
         for d in range(self.base_depth, self.depth):
+            geo_here = self.use_leaf_geometry and d == self.depth - 1
+            h = cur = None
+            if d >= start_depth or geo_here:          # need the transformer
+                coords, depth_id, batch_id = self._tokens(
+                    octree, list(range(self.base_depth, d + 1)))
+                h = self._run(self._embed(coords, depth_id), depth_id, batch_id)
+                cur = depth_id == d
             if d < start_depth:                       # teacher-force the GIVEN coarse
                 occ = ou.child_occupancy(real_octree, d)
             else:                                     # synthesize fine detail
-                depths = list(range(self.base_depth, d + 1))
-                coords, depth_id, batch_id = self._tokens(octree, depths)
-                h = self._run(self._embed(coords, depth_id), depth_id, batch_id)
-                logits = self.head(h).view(-1, 8, 2)
-                occ = _sample_occ(logits[depth_id == d], temperature)
-            ou.grow_and_split(octree, occ, d)
+                occ = _sample_occ(self.head(h).view(-1, 8, 2)[cur], temperature)
+            mask = ou.grow_and_split(octree, occ, d)
+            if geo_here:
+                octree.features[self.depth] = _flat_geo(self.geo_head, h[cur]).reshape(-1, 4)[mask]
         return octree
 
 

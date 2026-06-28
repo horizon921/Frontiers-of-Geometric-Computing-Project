@@ -1,0 +1,7 @@
+{
+  "name": "flat_d6_geo",
+  "K": 6,
+  "CD_voxel_center_x1e3": 0.6464,
+  "CD_subvoxel_geo_x1e3": 0.5439,
+  "improvement_pct": 15.9
+}
