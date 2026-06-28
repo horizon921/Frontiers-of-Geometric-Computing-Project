@@ -259,6 +259,44 @@ class FOAR(nn.Module):
             H = ctx.reshape(-1, self.dim)[mask]
         return octree
 
+    # ---- super-resolution / completion: given real coarse (depths < K),
+    # recursively synthesize fine detail (depths K..D). Zero-shot on trained models. ----
+    @torch.no_grad()
+    def generate_sr(self, real_octree, start_depth, temperature=1.0):
+        device = real_octree.device
+        B = real_octree.batch_size
+        octree = ou.new_gen_octree(self.depth, self.base_depth, B, device)
+        nb = int(octree.nnum_nempty[self.base_depth])
+        H = self.root[None].expand(nb, self.dim).contiguous()
+        g_sum = torch.zeros(B, self.dim, device=device)
+        g_cnt = torch.zeros(B, 1, device=device)
+        g_grid = None
+        for d in range(self.base_depth, self.depth):
+            bid = ou.nonempty_batch_id(octree, d)
+            tok = self._octant_tokens(ou.nonempty_octant_coords(octree, d), d + 1)
+            if self.use_coarse_attn and d <= self.coarse_attn_depth:
+                H = self._coarse_coordinate(H, bid, B)
+            g = None
+            if self.use_coarse_grid and d > self.coarse_grid_depth:
+                if g_grid is None:
+                    g_grid = self._coarse_grid_g(octree)
+                g = g_grid[bid]
+            elif self.use_global:
+                g = torch.where(g_cnt > 0, g_sum / g_cnt.clamp(min=1), self.root[None])[bid]
+            neigh = self._neighbor_ctx(octree, d, H) if self.use_neighbors else None
+            occ_logits, ctx, _ = self._node(d)(tok, H, g, None, neigh)
+            if d < start_depth:                       # teacher-force the GIVEN coarse
+                occ = ou.child_occupancy(real_octree, d)
+            else:                                     # synthesize fine detail
+                occ = _sample_occ(occ_logits, temperature)
+            if self.use_global:
+                s, c = _scatter_mean_sum(ctx.mean(1), bid, B)
+                g_sum = g_sum + s
+                g_cnt = g_cnt + c
+            mask = ou.grow_and_split(octree, occ, d)
+            H = ctx.reshape(-1, self.dim)[mask]
+        return octree
+
 
 def _sample_occ(logits, temperature):
     if temperature <= 0:

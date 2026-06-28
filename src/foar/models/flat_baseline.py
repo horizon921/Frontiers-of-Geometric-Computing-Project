@@ -92,6 +92,23 @@ class FlatAR(nn.Module):
             ou.grow_and_split(octree, occ, d)
         return octree
 
+    # ---- super-resolution: real coarse (d<K) given, synthesize fine (d>=K) ----
+    @torch.no_grad()
+    def generate_sr(self, real_octree, start_depth, temperature=1.0):
+        device = real_octree.device
+        octree = ou.new_gen_octree(self.depth, self.base_depth, real_octree.batch_size, device)
+        for d in range(self.base_depth, self.depth):
+            if d < start_depth:                       # teacher-force the GIVEN coarse
+                occ = ou.child_occupancy(real_octree, d)
+            else:                                     # synthesize fine detail
+                depths = list(range(self.base_depth, d + 1))
+                coords, depth_id, batch_id = self._tokens(octree, depths)
+                h = self._run(self._embed(coords, depth_id), depth_id, batch_id)
+                logits = self.head(h).view(-1, 8, 2)
+                occ = _sample_occ(logits[depth_id == d], temperature)
+            ou.grow_and_split(octree, occ, d)
+        return octree
+
 
 def _sample_occ(logits, temperature):
     """logits (M,8,2) -> (M,8) {0,1}, guaranteeing >=1 occupied child per parent."""

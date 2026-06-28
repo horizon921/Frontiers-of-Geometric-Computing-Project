@@ -37,6 +37,34 @@ def _chamfer_sq(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
     return out
 
 
+def paired_chamfer(A, B, device="cuda") -> float:
+    """Mean per-shape (paired, diagonal) symmetric Chamfer between A[i] and B[i].
+
+    A, B: (K, N, 3). Used for super-resolution fidelity (gen vs the SAME shape's GT).
+    """
+    A = _to_tensor(A, device)
+    B = _to_tensor(B, device)
+    out = []
+    for i in range(A.shape[0]):
+        d = torch.cdist(A[i:i + 1], B[i:i + 1])[0] ** 2  # (N,N)
+        out.append((d.min(1).values.mean() + d.min(0).values.mean()).item())
+    return float(np.mean(out))
+
+
+def fscore(A, B, tau=0.02, device="cuda") -> float:
+    """Mean per-shape F-score@tau between A[i] (pred) and B[i] (gt)."""
+    A = _to_tensor(A, device)
+    B = _to_tensor(B, device)
+    fs = []
+    for i in range(A.shape[0]):
+        d = torch.cdist(A[i:i + 1], B[i:i + 1])[0]  # (N,N) euclidean
+        prec = (d.min(1).values < tau).float().mean()      # pred close to gt
+        rec = (d.min(0).values < tau).float().mean()       # gt covered by pred
+        f = (2 * prec * rec / (prec + rec + 1e-9)).item()
+        fs.append(f)
+    return float(np.mean(fs))
+
+
 def _to_tensor(pcs, device):
     if isinstance(pcs, np.ndarray):
         pcs = torch.from_numpy(pcs).float()
