@@ -33,6 +33,9 @@ class Config:
     use_coarse_attn: bool = False
     coarse_attn_depth: int | None = None
     coarse_attn_layers: int = 4
+    use_leaf_geometry: bool = False
+    lambda_geo: float = 1.0
+    init_from: str = ""          # ckpt to warm-start from (fine-tuning)
     flip_prob: float = 0.0
     # optim
     lr: float = 3e-4

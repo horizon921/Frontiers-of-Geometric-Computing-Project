@@ -18,18 +18,23 @@ from .blocks import TransformerBlock, posenc_3d
 
 class FlatAR(nn.Module):
     def __init__(self, dim=384, layers=10, heads=6, base_depth=1, depth=6,
-                 mlp_ratio=4.0, dropout=0.1, **_):
+                 mlp_ratio=4.0, dropout=0.1, use_leaf_geometry=False, lambda_geo=1.0,
+                 **_):
         super().__init__()
         self.dim = dim
         self.base_depth = base_depth
         self.depth = depth
         self.max_grid = 2 ** depth
+        self.use_leaf_geometry = use_leaf_geometry
+        self.lambda_geo = lambda_geo
         self.depth_emb = nn.Embedding(depth + 1, dim)
         self.in_proj = nn.Linear(dim, dim)
         self.blocks = nn.ModuleList(
             [TransformerBlock(dim, heads, mlp_ratio, dropout) for _ in range(layers)])
         self.norm = nn.LayerNorm(dim)
         self.head = nn.Linear(dim, 8 * 2)  # 8 octants x 2-way
+        if use_leaf_geometry:
+            self.geo_head = nn.Linear(dim, 8 * 4)  # per-parent 8 children x [n(3),disp(1)]
         self.apply(_init)
 
     # ---- token construction ----
@@ -75,7 +80,15 @@ class FlatAR(nn.Module):
         loss = nn.functional.cross_entropy(logits.reshape(-1, 2), target.reshape(-1))
         with torch.no_grad():
             acc = (logits.argmax(-1) == target).float().mean()
-        return {"loss": loss, "acc": acc}
+        out = {"loss": loss, "acc": acc}
+        if self.use_leaf_geometry:
+            from .foar import _geo_loss
+            cur = depth_id == (self.depth - 1)          # finest parents
+            gp = _flat_geo(self.geo_head, h[cur])        # (n,8,4)
+            geo = _geo_loss(gp, octree, self.depth)
+            out["loss"] = loss + self.lambda_geo * geo
+            out["geo"] = float(geo)
+        return out
 
     # ---- generation ----
     @torch.no_grad()
@@ -89,7 +102,9 @@ class FlatAR(nn.Module):
             logits = self.head(h).view(-1, 8, 2)
             cur = depth_id == d  # predictions for the current finest parents
             occ = _sample_occ(logits[cur], temperature)
-            ou.grow_and_split(octree, occ, d)
+            mask = ou.grow_and_split(octree, occ, d)
+            if self.use_leaf_geometry and d == self.depth - 1:
+                octree.features[self.depth] = _flat_geo(self.geo_head, h[cur]).reshape(-1, 4)[mask]
         return octree
 
     # ---- super-resolution: real coarse (d<K) given, synthesize fine (d>=K) ----
@@ -108,6 +123,14 @@ class FlatAR(nn.Module):
                 occ = _sample_occ(logits[depth_id == d], temperature)
             ou.grow_and_split(octree, occ, d)
         return octree
+
+
+def _flat_geo(geo_head, h):
+    """(n,dim) -> (n,8,4) = [unit normal(3), tanh disp(1)] per child octant."""
+    raw = geo_head(h).view(-1, 8, 4)
+    n = nn.functional.normalize(raw[..., :3], dim=-1)
+    disp = torch.tanh(raw[..., 3:4])
+    return torch.cat([n, disp], dim=-1)
 
 
 def _sample_occ(logits, temperature):

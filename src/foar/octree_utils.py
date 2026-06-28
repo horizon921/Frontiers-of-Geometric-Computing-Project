@@ -91,6 +91,31 @@ def nonempty_batch_id(octree: Octree, d: int) -> torch.Tensor:
     return octree.batch_id(d, nempty=True).long()
 
 
+def leaf_geometry_targets(octree: Octree, depth: int) -> torch.Tensor:
+    """(nnum_nempty[depth], 4) per-leaf [unit normal(3), signed displacement(1)],
+    the tokenizer-free surface target (ocnn 'ND' feature)."""
+    return octree.get_input_feature("ND", nempty=True)
+
+
+def leaves_to_oriented_points(octree: Octree, depth: int, signal: torch.Tensor,
+                              batch_idx: int = 0):
+    """Decode predicted per-leaf (normal, displacement) -> sub-voxel oriented points.
+
+    signal: (nnum_nempty[depth], 4) = [n(3), disp(1)]. Returns (pos[M,3], nrm[M,3])
+    in [-1,1] for one batch element. Surface point = voxel_center + disp*normal.
+    """
+    import torch.nn.functional as F
+
+    x, y, z, b = octree.xyzb(depth, nempty=True)
+    center = torch.stack([x, y, z], dim=1).float() + 0.5     # voxel center, [0,2^d]
+    n = F.normalize(signal[:, :3], dim=1)
+    disp = signal[:, 3:4]
+    surf = center + disp * n                                  # sub-voxel surface point
+    surf = surf / (2 ** depth) * 2.0 - 1.0                    # -> [-1,1]
+    sel = (b == batch_idx)
+    return surf[sel].cpu().numpy(), n[sel].cpu().numpy()
+
+
 def new_gen_octree(depth: int, base_depth: int, batch_size: int,
                    device: str | torch.device = "cpu") -> Octree:
     """Empty octree, dense & fully non-empty up to ``base_depth`` — the start of

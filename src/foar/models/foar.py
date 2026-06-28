@@ -97,7 +97,8 @@ class FOAR(nn.Module):
                  use_global=True, use_guiding=True, use_neighbors=False,
                  flip_prob=0.0, use_checkpoint=False, use_coarse_grid=False,
                  coarse_grid_depth=None, use_coarse_attn=False,
-                 coarse_attn_depth=None, coarse_attn_layers=4, **_):
+                 coarse_attn_depth=None, coarse_attn_layers=4,
+                 use_leaf_geometry=False, lambda_geo=1.0, **_):
         super().__init__()
         self.dim = dim
         self.base_depth = base_depth
@@ -127,6 +128,10 @@ class FOAR(nn.Module):
             self.coarse_pos = nn.Linear(dim, dim)
             self.coarse_blocks = nn.ModuleList(
                 [_TB(dim, heads, mlp_ratio, dropout) for _ in range(coarse_attn_layers)])
+        self.use_leaf_geometry = use_leaf_geometry
+        self.lambda_geo = lambda_geo
+        if use_leaf_geometry:
+            self.geo_head = nn.Linear(dim, 4)  # per-octant [normal(3), disp(1)]
         self.depth_emb = nn.Embedding(depth + 1, dim)
         self.octant_emb = nn.Embedding(8, dim)
         self.root = nn.Parameter(torch.zeros(dim))  # learned root context
@@ -189,6 +194,7 @@ class FOAR(nn.Module):
         g_grid = None
         total_loss = 0.0
         total_acc = 0.0
+        geo_loss = 0.0
         n_terms = 0
         for d in range(self.base_depth, self.depth):
             pcoords = ou.nonempty_octant_coords(octree, d)
@@ -216,6 +222,8 @@ class FOAR(nn.Module):
             total_loss = total_loss + loss
             total_acc += (occ_logits.argmax(-1) == target).float().mean()
             n_terms += 1
+            if self.use_leaf_geometry and d == self.depth - 1:
+                geo_loss = _geo_loss(_geo_pred(self.geo_head, ctx), octree, self.depth)
             # update global accumulator (causal: summarizes decided coarser levels)
             if self.use_global:
                 pooled = ctx.mean(1).detach()
@@ -224,7 +232,11 @@ class FOAR(nn.Module):
                 g_cnt = g_cnt + c
             # scatter contexts to non-empty children at d+1
             H = ou.scatter_child_contexts(ctx, octree, d)
-        return {"loss": total_loss / n_terms, "acc": total_acc / n_terms}
+        out = {"loss": total_loss / n_terms + self.lambda_geo * geo_loss,
+               "acc": total_acc / n_terms}
+        if self.use_leaf_geometry:
+            out["geo"] = float(geo_loss)
+        return out
 
     # ---- generation (depth-first; empty subtrees never expanded) ----
     @torch.no_grad()
@@ -257,6 +269,8 @@ class FOAR(nn.Module):
                 g_cnt = g_cnt + c
             mask = ou.grow_and_split(octree, occ, d)
             H = ctx.reshape(-1, self.dim)[mask]
+            if self.use_leaf_geometry and d == self.depth - 1:
+                octree.features[self.depth] = _geo_pred(self.geo_head, ctx).reshape(-1, 4)[mask]
         return octree
 
     # ---- super-resolution / completion: given real coarse (depths < K),
@@ -295,7 +309,27 @@ class FOAR(nn.Module):
                 g_cnt = g_cnt + c
             mask = ou.grow_and_split(octree, occ, d)
             H = ctx.reshape(-1, self.dim)[mask]
+            if self.use_leaf_geometry and d == self.depth - 1:
+                octree.features[self.depth] = _geo_pred(self.geo_head, ctx).reshape(-1, 4)[mask]
         return octree
+
+
+def _geo_pred(geo_head, Z):
+    """(...,dim) -> (...,4) = [unit normal(3), tanh displacement(1)]."""
+    raw = geo_head(Z)
+    n = nn.functional.normalize(raw[..., :3], dim=-1)
+    disp = torch.tanh(raw[..., 3:4])
+    return torch.cat([n, disp], dim=-1)
+
+
+def _geo_loss(geo_pred, octree, depth):
+    """geo_pred: (n_{depth-1}, 8, 4). Signed-cosine normal + smooth-L1 displacement."""
+    mask = (octree.children[depth] >= 0)
+    pred = geo_pred.reshape(-1, 4)[mask]
+    tgt = octree.get_input_feature("ND", nempty=True)
+    loss_n = (1.0 - (pred[:, :3] * tgt[:, :3]).sum(1)).mean()
+    loss_d = nn.functional.smooth_l1_loss(pred[:, 3], tgt[:, 3])
+    return loss_n + loss_d
 
 
 def _sample_occ(logits, temperature):

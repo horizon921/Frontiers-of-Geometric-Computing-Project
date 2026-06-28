@@ -1,0 +1,16 @@
+name: flat_d6_geo
+model: flat
+depth: 6
+full_depth: 2
+dim: 256
+layers: 8
+heads: 8
+dropout: 0.1
+use_leaf_geometry: true
+lambda_geo: 1.0
+init_from: experiments/flat_d6/ckpt.pt
+lr: 1.0e-4
+epochs: 120
+batch_size: 16
+warmup_epochs: 5
+augment: true

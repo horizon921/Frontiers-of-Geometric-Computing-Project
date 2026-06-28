@@ -17,7 +17,8 @@ from .models.foar import FOAR
 def build_model(cfg: Config):
     common = dict(dim=cfg.dim, layers=cfg.layers, heads=cfg.heads,
                   base_depth=cfg.base_depth, depth=cfg.depth,
-                  mlp_ratio=cfg.mlp_ratio, dropout=cfg.dropout)
+                  mlp_ratio=cfg.mlp_ratio, dropout=cfg.dropout,
+                  use_leaf_geometry=cfg.use_leaf_geometry, lambda_geo=cfg.lambda_geo)
     if cfg.model == "flat":
         return FlatAR(**common)
     elif cfg.model == "foar":
@@ -51,6 +52,11 @@ def train(cfg: Config):
                          cfg.batch_size, shuffle=True, num_workers=cfg.num_workers,
                          augment=cfg.augment)
     model = build_model(cfg).to(device)
+    if cfg.init_from and os.path.exists(cfg.init_from):
+        sd = torch.load(cfg.init_from, map_location=device, weights_only=False)["model"]
+        missing, unexpected = model.load_state_dict(sd, strict=False)
+        print(f"[{cfg.name}] warm-start from {cfg.init_from} "
+              f"(new params: {missing})", flush=True)
     nparams = count_params(model)
     print(f"[{cfg.name}] model={cfg.model} params={nparams/1e6:.2f}M "
           f"steps/epoch={len(loader)}", flush=True)
