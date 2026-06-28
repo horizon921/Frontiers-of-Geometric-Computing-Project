@@ -107,6 +107,21 @@ uv run python -m pytest tests/ -q
 提出 **Hybrid FOAR**（粗层廉价跨节点注意力 + 细层高效递归）**恢复到扁平水平质量**。
 效率上，加梯度检查点后 FOAR 在 depth-7 显存减半（4.2 vs 7.8GB）、可处理 ~2× 更长序列。
 
+## 进一步探索（Round 2）
+
+- **方向 A — 无 tokenizer 的逐叶几何**：为每个最细叶预测法向+有符号位移（ocnn `ND`，无 VAE）
+  → 亚体素定向点 → 表面 Chamfer 锐化 ~16%（Flat）/ ~8%（FOAR）。可 screened-Poisson 成网格。
+  ```bash
+  uv run python -m foar.train --config configs/geo/flat_d6_geo.yaml   # 热启动微调几何头
+  uv run python scripts/eval_geo.py --ckpt experiments/flat_d6_geo/ckpt.pt --K 6
+  ```
+- **方向 B — 粗到细超分辨率**：给定真实粗八叉树（深度 <K），递归合成细层（零样本）。
+  K-sweep 定量证实诊断：FOAR-local 误差随 K 增大从 ~30 坍缩到 ~3（粗条件替代缺失的全局协调）。
+  ```bash
+  uv run python scripts/eval_sr.py --ckpt experiments/foar_hybrid/ckpt.pt --Ks 2 3 4 5
+  ```
+- 平滑网格需要 open3d + libGL：`LD_LIBRARY_PATH=$PWD/.liblink:...`（`.liblink/` 内为暂存的 GL 库）。
+
 ## 交付物
 
 - **代码**：本仓库（`src/`、`scripts/`、`configs/`、`tests/`）。
